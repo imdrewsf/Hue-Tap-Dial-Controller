@@ -1,0 +1,19 @@
+{
+  "author": "Andrew Peck",
+  "gitHubUrl": "https://github.com/imdrewsf",
+  "packages": [
+    {
+      "name": "Hue Tap Dial Controller",
+      "category": "Convenience",
+      "location": "https://raw.githubusercontent.com/imdrewsf/Hue-Tap-Dial-Controller/main/hpm/packageManifest.json",
+      "description": "Use the Hue Tap dial to control lights, speakers, blinds and other Hubitat devices through configurable rotary functions and button gestures.",
+      "tags": [
+        "Buttons",
+        "Lights & Switches",
+        "Automations & Groups",
+        "Speakers",
+        "Window Coverings"
+      ]
+    }
+  ]
+}
