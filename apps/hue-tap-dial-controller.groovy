@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.1.7 beta
+ * Hue Tap Dial Controller v0.1.9 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -32,7 +32,7 @@ definition(name: 'Hue Tap Dial Controller', namespace: 'imdrewsf', author: 'Andr
 preferences { page(name: 'mainPage') }
 
 def mainPage() {
-    dynamicPage(name: 'mainPage', title: 'Hue Tap Dial Controller · 0.1.7 beta', install: true, uninstall: true) {
+    dynamicPage(name: 'mainPage', title: 'Hue Tap Dial Controller · 0.1.9 beta', install: true, uninstall: true) {
         section('Hue Bridge (one parent instance per bridge)') {
             paragraph 'Independent Hue authorization; no CoCoHue code or credentials are used. Pair the Tap Dial with Hue first.'
             input 'bridgeHost', 'text', title: 'Hue Bridge IPv4 address', required: true, submitOnChange: true
@@ -50,7 +50,7 @@ def mainPage() {
         }
         section('Function profiles') {
             if (state.ready && (state.dials ?: [:])) {
-                paragraph 'Create as many profiles of any function type as needed, each with its own name, targets, value and button gesture. Multiple brightness or color profiles can share the same dial.'
+                paragraph 'Create as many profiles of any function type as needed, each with its own name, targets, value and button gesture. Multiple dimmer or color profiles can share the same dial.'
                 app(name: 'profiles', appName: 'Hue Tap Dial Function', namespace: 'imdrewsf', title: 'Add function profile', multiple: true)
                 Map copies = [:]
                 (childApps ?: []).findAll { it.canDuplicate() }.sort { it.id as Long }.each { pr ->

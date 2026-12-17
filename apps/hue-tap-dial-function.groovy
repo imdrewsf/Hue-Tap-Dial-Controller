@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.1.7 beta
+ * Hue Tap Dial Controller v0.1.9 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -30,7 +30,7 @@
 definition(name:'Hue Tap Dial Function', namespace:'imdrewsf', author:'Andrew Peck',
     description:'Map one rotary input to a virtual value or physical targets.', parent:'imdrewsf:Hue Tap Dial Controller', category:'Convenience')
 preferences { page(name:'mainPage') }
-Map types() { [brightness:'Brightness',volume:'Volume',hue:'Color wheel (hue)',saturation:'Saturation',ct:'Color temperature',blinds:'Blinds / shade position',fan:'Fan speed',heat:'Heating setpoint',cool:'Cooling setpoint',scene:'Scene selection',generic:'Generic numeric value',universal:'Universal device control',relative:'Raw relative rotation'] }
+Map types() { [brightness:'Dimmer (brightness)',volume:'Volume',hue:'Color wheel (hue)',saturation:'Saturation',ct:'Color temperature',blinds:'Blinds / shade position',fan:'Fan speed',heat:'Heating setpoint',cool:'Cooling setpoint',scene:'Scene selection',generic:'Generic numeric value',universal:'Universal device control',relative:'Raw relative rotation'] }
 Map spec() {
     switch(settings.mode) {
         case 'universal': return universalSpec()
@@ -186,6 +186,7 @@ Map duplicateConfiguration() {
     Map result = [:]
     schema.each { key, type ->
         def value = settings[key]
+        if (key == 'delivery' && value == 'combined') value = 'direct'
         if (value != null) result[key] = [type:type, value:value instanceof Collection ? value.collect { it.toString() } : value]
     }
     if (settings.mode == 'universal') {
@@ -218,7 +219,11 @@ String importDuplicate(Map config, String name) {
     app.updateLabel(name)
     List failed = []
     config.each { key, entry ->
-        try { app.updateSetting(key.toString(),entry) }
+        try {
+            // Copies of older profiles use the canonical output setting too.
+            def preference = key == 'delivery' && entry.value == 'combined' ? [type:'enum',value:'direct'] : entry
+            app.updateSetting(key.toString(),preference)
+        }
         catch (Exception ex) { failed << key.toString() }
     }
     state.copyFailed = failed
@@ -232,7 +237,15 @@ Integer selectionButton() { (settings.buttonNumber ?: '0') as Integer }
 String selectionGesture() { settings.buttonGesture?.toString() ?: 'initial' }
 String dni() { "htdc-profile-${app.id}" }
 def virtualDevice() { getChildDevice(dni()) }
+// The old combined setting had exactly the same behavior as direct.
+// Keep the alias at runtime until a previously installed profile is opened or saved.
 boolean direct() { settings.mode=='universal' || (settings.delivery in ['direct','combined'] && spec().cap != null) }
+void migrateDelivery() {
+    if (settings.delivery == 'combined') {
+        try { app.updateSetting('delivery',[type:'enum',value:'direct']) }
+        catch (Exception ex) { log.warn "Unable to migrate legacy output preference: ${ex.message}" }
+    }
+}
 boolean supportsSharedTarget() { settings.mode && !(settings.mode in ['scene','relative','generic']) && spec().cap != null }
 boolean usesSharedTarget() { settings.targetSource=='shared' && direct() && supportsSharedTarget() }
 boolean sharedCompatible(t) {
@@ -268,8 +281,9 @@ List targetsList() {
     return (settings.targets ?: []).findAll { !it.deviceNetworkId?.startsWith('htdc-') }
 }
 def mainPage() {
+    migrateDelivery()
     Map s=spec()
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial function · 0.1.7 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial function · 0.1.9 beta',install:true,uninstall:true) {
         section('Function') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: review the name, targets, synchronization reference and range. Assign a new button/gesture if wanted, then turn off Pause this profile and select Done. No live value or button/default assignment was copied.'
@@ -295,9 +309,11 @@ def mainPage() {
         if (settings.mode) {
             section('Output') {
                 if (settings.mode=='universal') paragraph 'Universal direct control includes a virtual numeric endpoint for Rule Machine and function selection.'
-                else if (s.cap) input 'delivery','enum',title:'Output method',options:[virtual:'Virtual only',direct:'Direct target control',combined:'Direct and virtual'],defaultValue:'virtual',required:true,submitOnChange:true
-                else paragraph 'Virtual output only. Use Rule Machine or another app to consume the value.'
-                paragraph 'A virtual device is always retained for state, function selection and diagnostics, including Direct mode.'
+                else if (s.cap) {
+                    input 'delivery','enum',title:'Output method',options:[virtual:'Virtual only',direct:'Direct target control'],defaultValue:'virtual',required:true,submitOnChange:true
+                    paragraph 'Direct target control also sends commands to the selected devices.'
+                } else paragraph 'Virtual output only. Use Rule Machine or another app to consume the value.'
+                paragraph 'The virtual device always reports the function value and is available for automations and function selection.'
                 if (direct() && supportsSharedTarget()) {
                     input 'targetSource','enum',title:'Target source',options:[fixed:'Fixed devices (this profile)',shared:'Shared selected target (dynamic)'],defaultValue:'fixed',required:true,submitOnChange:true
                     if (usesSharedTarget()) paragraph 'This profile follows the target set selected in the parent app. It can be selected only if at least one device supports its command. Incompatible devices are skipped; no fallback to fixed devices.'
@@ -397,6 +413,7 @@ def updated() {
 }
 def uninstalled() { unschedule(); unsubscribe(); state.configured=false; parent.profileChanged(getDialId()) }
 void initialize() {
+    migrateDelivery()
     unsubscribe(); unschedule(); state.pending=null; state.rotating=false
     if (!settings.dial || !settings.mode || !settings.profileLabel) return
     if (state.copyReview && settings.paused != true) {

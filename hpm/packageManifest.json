@@ -2,10 +2,10 @@
   "packageName": "Hue Tap Dial Controller",
   "minimumHEVersion": "2.3.9",
   "author": "Andrew Peck",
-  "version": "0.1.7",
-  "dateReleased": "2026-12-16",
+  "version": "0.1.9",
+  "dateReleased": "2026-12-17",
   "documentationLink": "https://github.com/imdrewsf/Hue-Tap-Dial-Controller",
-  "releaseNotes": "First HPM-distributed beta. Uses the imdrewsf namespace and MIT license. Includes the controller, function app and all eleven drivers. Retains v0.1.6 functionality. Earlier private lpcsoft.htdc installations require removal and fresh installation.",
+  "releaseNotes": "Initial public beta. Configurable rotary functions, dynamic target sets, button gestures, virtual devices, and direct Hubitat device control. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License.",
   "apps": [
     {
       "id": "5198841b-8587-553e-99ba-19e8f4ddeb9b",
