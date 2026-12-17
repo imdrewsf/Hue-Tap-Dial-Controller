@@ -4,7 +4,6 @@
 
 Use a Hue Tap dial paired with a Philips Hue Bridge to control Hubitat devices, including lighting, speakers, window coverings, fans and thermostats. Assign rotary functions and targets to the four buttons, or use virtual devices and button events with Hubitat automations. HTDC runs alongside CoCoHue independently and requires no additional hardware beyond the Hue Bridge and Hubitat hub.
 
-**Version 0.1.9 beta** | Andrew Peck | Namespace: `imdrewsf`
 
 [Installation and User Guide (PDF)](docs/HTDC-v0.1.9-User-Guide.pdf) · [Editable user guide (Word)](docs/HTDC-v0.1.9-User-Guide.docx) · [Release notes](CHANGELOG.md) · [MIT License](LICENSE)
 
@@ -83,22 +82,12 @@ Universal control uses a fixed **template device** for command discovery only wh
 
 The raw Rotary Input device reports all four physical button capabilities. It also provides `activeTarget`, `activeTargetId`, `availableTargets`, and `selectTarget(name or slot ID)`, and `selectFunction(name or profile ID)`. Use separate commands to select a function and a target externally. The parent app lists the current selection; the child app lists compatible and skipped devices. `testClockwise`, `testCounterclockwise`, and the button commands can exercise the same route without touching the physical dial.
 
-## Suggested test
-
-1. Set up and test a fixed dimmer profile.
-2. Make two named target sets with RGB lights at different levels (e.g. 20% and 70%). Map push 1 and push 2.
-3. Create shared dimmer and hue profiles; map hold 1 and hold 2. Keep saturation unchanged in the hue profile.
-4. Hold 1, push 1, rotate: only target 1 should change from 20%. Push 2: no direct command to target 2 until rotation, which should start from 70%.
-5. Hold 2: only the hue changes on target 2. Push 1: hue remains selected but now adjusts target 1. Repeat for saturation and color temperature.
-6. Test incompatible or empty sets, external attribute updates, final-only output when changing targets, idle revert/lock and raw button events. Verify that no stale command reaches the new target and fixed profiles are unaffected.
-7. Add a speaker set and a dynamic Volume profile. With Hue active, select the speaker: the raw mode should become incompatible and rotation must not change volume or hue. Press the Hue gesture: it must not activate. Select Volume, rotate, and confirm it starts from the speaker's current volume. Press Hue again: Volume remains active. Return to lights: Volume becomes unavailable unless the lights also support setVolume. Select Hue again.
-8. Assign Hue and Volume to the same gesture, test on each target, and test a mixed set where only some devices support each property. Verify fixed profiles and raw button events still work. With an explicit incompatible default, verify idle revert disables output; with automatic default, verify it chooses a compatible profile. Test universal mode with compatible custom devices only after basic specialized control passes.
-9. Confirm that universal template and shared target selections can be saved, reopened and used.
-
-Validation: source and manifest checks only. This repository package has been checked locally. HPM installation and live-hub operation of the assembled release have not been independently tested. Parent app must be saved after shared set changes so event subscriptions are rebuilt.
-
 ## Copyright and licensing
 
 Copyright © 2026 Andrew Peck. Licensed under the MIT License. See [LICENSE](LICENSE). Each Groovy source file and the validation script include the full license notice. The Word and PDF guides contain the full MIT License. The HPM JSON files include copyright and license notices in their descriptive fields.
 
 Hue Tap Dial Controller is an independent Hubitat integration. It is not affiliated with or endorsed by Hubitat, Inc. or Signify. Philips Hue and Hubitat names identify the products used with this integration.
+
+Development acknowledgment
+
+AI support was used in various stages of software development, testing and documentation.
