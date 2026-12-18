@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.1.10 beta
+ * Hue Tap Dial Controller v0.1.11 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -32,7 +32,7 @@ definition(name: 'Hue Tap Dial Controller', namespace: 'imdrewsf', author: 'Andr
 preferences { page(name: 'mainPage') }
 
 def mainPage() {
-    dynamicPage(name: 'mainPage', title: 'Hue Tap Dial Controller · 0.1.10 beta', install: true, uninstall: true) {
+    dynamicPage(name: 'mainPage', title: 'Hue Tap Dial Controller · 0.1.11 beta', install: true, uninstall: true) {
         section('Hue Bridge (one parent instance per bridge)') {
             paragraph 'Independent Hue authorization; no CoCoHue code or credentials are used. Pair the Tap Dial with Hue first.'
             input 'bridgeHost', 'text', title: 'Hue Bridge IPv4 address', required: true, submitOnChange: true
@@ -67,6 +67,46 @@ def mainPage() {
             } else { paragraph 'Authorize, discover, then select Done. Reopen this app to add functions.' }
         }
         (state.dials ?: [:]).each { rid, entry ->
+            section("${entry.name} — profile sets (optional)") {
+                paragraph 'Profile sets change the functions assigned to buttons. Create function profiles first, then reuse them in any set. Individual profile button assignments remain global.'
+                input "profileSetCount_${rid}", 'number', title:'Number of profile sets (0–16)', range:'0..16', defaultValue:0, required:true, submitOnChange:true
+                Map profileChoices = ['0':'No assignment']
+                profilesFor(rid).each { pr -> profileChoices[pr.id.toString()] = profileOption(pr) }
+                profileSetSlots(rid).each { slot ->
+                    String k = "${rid}_${slot}"
+                    input "profileSetName_${k}", 'text', title:"Profile set ${slot} name", required:false, submitOnChange:true
+                    String name = profileSetLabel(rid,slot)
+                    input "profileSetButton_${k}", 'enum', title:"Button to select ${name} (optional)", options:buttonOptions(), defaultValue:'0', submitOnChange:true
+                    if (profileSetButton(rid,slot)>0) input "profileSetGesture_${k}", 'enum', title:"Gesture to select ${name}", options:gestureOptions(), defaultValue:'double', required:true, submitOnChange:true
+                    input "profileSetMapCount_${k}", 'number', title:"${name}: number of button mappings (0–20)", range:'0..20', defaultValue:0, required:true, submitOnChange:true
+                    profileSetRows(rid,slot).each { row ->
+                        String m = "${k}_${row}"
+                        input "profileSetMapButton_${m}", 'enum', title:"${name} mapping ${row}: button", options:buttonOptions(), defaultValue:'0', submitOnChange:true
+                        if (profileSetMapButton(rid,slot,row)>0) {
+                            input "profileSetMapGesture_${m}", 'enum', title:'Button gesture', options:gestureOptions(), defaultValue:'push', required:true, submitOnChange:true
+                            Map choices = profileChoices + [:]
+                            String saved = profileSetMapProfile(rid,slot,row)
+                            if (saved && !choices.containsKey(saved)) choices[saved] = "Unavailable profile #${saved}"
+                            input "profileSetMapProfile_${m}", 'enum', title:'Function profile to select', options:choices, defaultValue:'0', required:true, submitOnChange:true
+                        }
+                    }
+                    Map defaults = ['__auto__':'Automatic (preferred or first compatible mapped profile)','__none__':'None (wait for function selection)']
+                    profileSetMemberIds(rid,slot).each { id -> defaults[id] = profileChoices[id] ?: "Unavailable profile #${id}" }
+                    String savedDefault = settings["profileSetDefault_${k}"]?.toString()
+                    if (savedDefault && !defaults.containsKey(savedDefault)) defaults[savedDefault] = "Unavailable or unmapped profile #${savedDefault}"
+                    input "profileSetDefault_${k}", 'enum', title:"${name}: default function", options:defaults, defaultValue:'__auto__', required:true, submitOnChange:true
+                    input "profileSetActivation_${k}", 'enum', title:"When ${name} becomes active", options:[retain:'Keep current mapped function if compatible, otherwise select default','default':'Select default function',wait:'Disable rotation until a function is selected'], defaultValue:'retain', required:true, submitOnChange:true
+                    Map dup = profileSetMappings(rid,slot).groupBy { "${it.button}:${it.gesture}" }
+                    dup.findAll { key, vals -> vals.size()>1 }.each { key, vals -> paragraph "Warning: duplicate ${name} mapping ${key}; first mapping wins." }
+                }
+                if (profileSetSlots(rid)) {
+                    input "defaultProfileSet_${rid}", 'enum', title:'Default profile set (when no valid selection exists)', options:profileSetOptions(rid), defaultValue:'__global__', required:true, submitOnChange:true
+                    paragraph "Active profile set: ${profileSetLabel(rid,selectedProfileSet(rid))}"
+                    paragraph 'A set mapping overrides the global mapping for that gesture, even when the mapped profile is unavailable. Unmapped gestures use global assignments. Set changes do not unlock an inactivity-locked dial.'
+                    Map dup = profileSetSlots(rid).findAll { profileSetButton(rid,it)>0 }.groupBy { "${profileSetButton(rid,it)}:${profileSetGesture(rid,it)}" }
+                    dup.findAll { key, vals -> vals.size()>1 }.each { key, vals -> paragraph "Warning: duplicate profile set selection gesture ${key}; lowest set number wins." }
+                }
+            }
             section("${entry.name} — shared device selection (optional)") {
                 paragraph 'Create named target sets once, then opt individual function profiles into Shared selected target. Fixed-target profiles are unaffected.'
                 input "targetCount_${rid}", 'number', title:'Number of selectable target sets (0–16)', range:'0..16', defaultValue:0, required:true, submitOnChange:true
@@ -80,6 +120,10 @@ def mainPage() {
                         input targetReferenceSettingKey(rid,slot), 'enum', title:"${targetLabel(rid,slot)} synchronization reference (optional)", options:refs, defaultValue:'__auto__', required:false, submitOnChange:true
                         paragraph 'Used by shared profiles with synchronization enabled. If the preferred device is not compatible with the active function or does not expose its synchronization attribute, the first compatible device exposing that attribute is used instead.'
                     }
+                    if (profileSetSlots(rid)) {
+                        Map links = ['__keep__':'Keep current profile set'] + profileSetOptions(rid)
+                        input "targetProfileSet_${k}", 'enum', title:"Profile set to activate with ${targetLabel(rid,slot)}", options:links, defaultValue:'__keep__', required:false, submitOnChange:true
+                    }
                     input "targetButton_${k}", 'enum', title:"Button to select ${targetLabel(rid,slot)}", options:['0':'None','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'], defaultValue:'0', submitOnChange:true
                     if (targetButton(rid,slot)>0) input "targetGesture_${k}", 'enum', title:'Target selection gesture', options:[initial:'Immediate press',push:'Single push',held:'Long press / hold',double:'Double tap',released:'Release'], defaultValue:'push', required:true
                     if (!slotDevices(rid,slot)) paragraph 'No valid devices in this set; it cannot be selected.'
@@ -88,7 +132,7 @@ def mainPage() {
                 if (opts) {
                     input "defaultTarget_${rid}", 'enum', title:'Default target set (used when no valid target is selected)', options:opts, required:false, submitOnChange:true
                     paragraph "Selected target: ${opts[selectedTarget(rid)] ?: 'None'}"
-                    paragraph 'Target-only gestures retain a compatible active function; if it is incompatible with the new set, the dial waits for a compatible function. They never unlock a locked dial. If a gesture selects both, the target is selected first. Idle timeout changes the function only, not the selected target.'
+                    paragraph 'Target-only gestures retain a compatible function unless an associated profile set changes it. They never unlock an inactivity-locked dial. The target is selected first, then the profile set, then the function. Idle timeout changes only the function.'
                     paragraph 'Single push, long press and double tap are mutually exclusive. Immediate press and release can also occur during long presses or double taps.'
                     Map mappings=targetSlots(rid).findAll { targetButton(rid,it)>0 && slotDevices(rid,it) }.groupBy { "${targetButton(rid,it)}:${targetGesture(rid,it)}" }
                     mappings.findAll { key, vals -> vals.size()>1 }.each { key, vals -> paragraph "Warning: duplicate target gesture ${key}; lowest target number wins." }
@@ -105,6 +149,7 @@ def mainPage() {
                     Map choices = ['__auto__':'Use compatible profile marked default (otherwise first compatible profile)']
                     profilesFor(rid).each { pr -> choices[pr.id.toString()] = profileOption(pr) + (pr.availableForTarget() ? '' : ' (unavailable for current target)') }
                     input "defaultId_${rid}", 'enum', title:'Default profile (specific device/function)', options:choices, defaultValue:'__auto__', required:true, submitOnChange:true
+                    if (profileSetSlots(rid)) paragraph 'The selected profile set has its own default and takes priority over this global default.'
                     paragraph "Resolved default: ${defaultProfileFor(rid)?.profileName() ?: 'None compatible'}"
                     if (!defaultProfileFor(rid) && profilesFor(rid)) paragraph 'A configured default that is incompatible with the current target will leave the dial waiting for a compatible function.'
                     if (idleAction(rid) == 'keep') paragraph 'Used when there is no active profile. Does not interrupt an already selected profile.'
@@ -121,16 +166,16 @@ def mainPage() {
                 if (raw?.currentValue('functionSelectionStatus')) paragraph "Last function selection: ${raw.currentValue('functionSelectionStatus')}"
                 List mapped = profilesFor(rid).findAll { it.selectionButton() > 0 }
                 if (mapped) {
-                    paragraph 'Current button assignments (individual profiles):'
+                    paragraph 'Global button assignments (individual profiles):'
                     mapped.sort { it.selectionButton() }.each { pr -> paragraph "Button ${pr.selectionButton()} · ${pr.selectionGestureLabel()} → ${profileOption(pr)}${pr.availableForTarget() ? '' : ' (currently unavailable)'}" }
                 } else paragraph 'No button assignments configured.'
                 Map groups = mapped.groupBy { "${it.selectionButton()}:${it.selectionGesture()}" }
                 groups.findAll { key, vals -> vals.size() > 1 }.each { key, vals -> paragraph "Warning: duplicate gesture mapping ${key}: ${vals.collect { it.profileName() }.join(', ')}. Lowest compatible profile ID wins." }
-                if (idleAction(rid) == 'lock' && !mapped) paragraph 'Warning: no button gesture selects a function. Use Select Function on a virtual profile or raw device, or configure a button assignment.'
+                if (idleAction(rid) == 'lock' && !mapped && !profileSetSlots(rid)) paragraph 'Warning: no button gesture selects a function. Use Select Function on a virtual profile or raw device, or configure a button assignment.'
             }
         }
         section('Diagnostics') {
-            paragraph 'Each discovered dial gets a raw input device. Use the raw input device in Rule Machine or Button Controller for four physical buttons (pushed, held, released, doubleTapped). Raw rotation attributes are suppressed while locked or waiting for a compatible function. Keep debug logging off except during testing.'
+            paragraph 'Each discovered dial gets a raw input device. Use the raw input device in Rule Machine or Button Controller for four physical buttons (pushed, held, released, doubleTapped). Raw rotation attributes are suppressed while locked or waiting for a function. Keep debug logging off except during testing.'
             label title: 'Name this bridge instance', required: false
         }
     }
@@ -232,6 +277,7 @@ void initialize() {
     (state.dials ?: [:]).each { rid, entry ->
         if (!rawDevice(rid)) addChildDevice('imdrewsf', 'HTDC Rotary Input', prefix()+rid, [label: "${entry.name} · Rotary input", isComponent: false])
         configureTargetSelection(rid.toString())
+        configureProfileSetSelection(rid.toString())
         configureDial(rid.toString())
     }
     configureTargetSubscriptions()
@@ -247,6 +293,8 @@ String idleAction(String rid) {
 Integer idleSeconds(String rid) { Math.max(1, Math.min(86400, (settings["idleSeconds_${rid}"] ?: 15) as Integer)) }
 Integer doubleWindow(String rid) { Math.max(200, Math.min(2000, (settings["doubleMs_${rid}"] ?: 750) as Integer)) }
 def defaultProfileFor(String rid) {
+    String setId = selectedProfileSet(rid)
+    if (setId != '__global__') return defaultForProfileSet(rid,setId)
     List p = profilesFor(rid)
     String id = settings["defaultId_${rid}"]?.toString()
     def explicit = p.find { it.id.toString() == id }
@@ -258,21 +306,22 @@ def defaultProfileFor(String rid) {
 String dialIdFromDni(String dni) { dni?.startsWith(prefix()) ? dni.substring(prefix().length()) : null }
 boolean dialLocked(String rid) { rawDevice(rid)?.currentValue('activeProfileId')?.toString() == '__locked__' }
 boolean dialIncompatible(String rid) { rawDevice(rid)?.currentValue('activeProfileId')?.toString() == '__incompatible__' }
+boolean dialWaiting(String rid) { rawDevice(rid)?.currentValue('activeProfileId')?.toString() == '__waiting__' }
 def activeProfile(String rid) {
     String selected = rawDevice(rid)?.currentValue('activeProfileId')?.toString()
-    if (selected in ['__locked__','__incompatible__']) return null
+    if (selected in ['__locked__','__incompatible__','__waiting__']) return null
     def found = profilesFor(rid).find { it.id.toString() == selected }
     if (found) return found.availableForTarget() ? found : null
     if (idleAction(rid) == 'lock') return null
     return defaultProfileFor(rid)
 }
-void publishSelection(String rid, selected, boolean locked=false, boolean incompatible=false) {
+void publishSelection(String rid, selected, boolean locked=false, boolean incompatible=false, boolean waiting=false) {
     def raw = rawDevice(rid); if (!raw) return
     List p = profilesFor(rid)
     List available = []; List unavailable = []
     p.each { pr -> if (pr.availableForTarget()) available << pr; else unavailable << pr }
-    String id = locked ? '__locked__' : (incompatible ? '__incompatible__' : (selected?.id?.toString() ?: ''))
-    String name = locked ? 'Disabled — select function' : (incompatible ? 'Disabled — select compatible function' : (selected?.profileName() ?: 'None'))
+    String id = locked ? '__locked__' : (waiting ? '__waiting__' : (incompatible ? '__incompatible__' : (selected?.id?.toString() ?: '')))
+    String name = (locked || waiting) ? 'Disabled — select function' : (incompatible ? 'Disabled — select compatible function' : (selected?.profileName() ?: 'None'))
     raw.updateFunctions(available.collect { "${it.id}: ${it.profileName()}" }.join(' | '), id, name, unavailable.collect { "${it.id}: ${it.profileName()}" }.join(' | '))
 }
 void blockIncompatible(String rid, String reason) {
@@ -287,6 +336,7 @@ void refreshActive(String rid) {
     String stored=raw.currentValue('activeProfileId')?.toString()
     def configured=profilesFor(rid).find { it.id.toString()==stored }
     // A deliberately blocked selection remains blocked until a valid mode is chosen.
+    if (dialWaiting(rid)) { publishSelection(rid,null,false,false,true); return }
     if (dialIncompatible(rid)) { publishSelection(rid,null,false,true); return }
     if (configured && !configured.availableForTarget()) {
         configured.discardPendingRotation()
@@ -314,7 +364,7 @@ void configureDial(String rid) {
     saved[rid] = [action:action, defaultId:defaultId]; state.dialPolicies = saved
     raw.configureModePolicy(action, idleSeconds(rid), doubleWindow(rid))
     if (changed && action == 'lock') lockDial(rid)
-    else if (action == 'revert' && (changed || previous.defaultId != defaultId)) revertDial(rid)
+    else if (action == 'revert' && (changed || previous.defaultId != defaultId) && !dialWaiting(rid)) revertDial(rid)
     else refreshActive(rid)
     raw.checkModeTimeout()
 }
@@ -373,7 +423,146 @@ void configureTargetSelection(String rid) {
     publishTarget(rid,selectedTarget(rid))
     profilesFor(rid).findAll { it.usesSharedTarget() }.each { pr -> pr.sharedTargetChanged() }
 }
-void selectTarget(String rid,String identifier) {
+
+// Profile sets are independent of target selection and child app configuration.
+// Each mapping references a stable child ID, never rewrites global assignments.
+Map buttonOptions() { ['0':'None','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'] }
+Map gestureOptions() { [initial:'Immediate press',push:'Single push',held:'Long press / hold',double:'Double tap',released:'Release'] }
+List profileSetSlots(String rid) {
+    int count=Math.max(0,Math.min(16,(settings["profileSetCount_${rid}"] ?: 0) as Integer))
+    count>0 ? (1..count).collect { it.toString() } : []
+}
+String profileSetLabel(String rid,String slot) {
+    slot=='__global__' ? 'Global assignments' : (settings["profileSetName_${rid}_${slot}"]?.toString()?.trim() ?: "Profile set ${slot}".toString())
+}
+Map profileSetOptions(String rid) {
+    Map opts=['__global__':'Global assignments']
+    profileSetSlots(rid).each { slot -> opts[slot]=profileSetLabel(rid,slot) }
+    opts
+}
+Integer profileSetButton(String rid,String slot) { (settings["profileSetButton_${rid}_${slot}"] ?: '0') as Integer }
+String profileSetGesture(String rid,String slot) { settings["profileSetGesture_${rid}_${slot}"]?.toString() ?: 'double' }
+List profileSetRows(String rid,String slot) {
+    int count=Math.max(0,Math.min(20,(settings["profileSetMapCount_${rid}_${slot}"] ?: 0) as Integer))
+    count>0 ? (1..count).collect { it.toString() } : []
+}
+Integer profileSetMapButton(String rid,String slot,String row) { (settings["profileSetMapButton_${rid}_${slot}_${row}"] ?: '0') as Integer }
+String profileSetMapGesture(String rid,String slot,String row) { settings["profileSetMapGesture_${rid}_${slot}_${row}"]?.toString() ?: 'push' }
+String profileSetMapProfile(String rid,String slot,String row) { settings["profileSetMapProfile_${rid}_${slot}_${row}"]?.toString() ?: '0' }
+List profileSetMappings(String rid,String slot) {
+    if (!profileSetSlots(rid).contains(slot)) return []
+    profileSetRows(rid,slot).collect { row ->
+        [row:row,button:profileSetMapButton(rid,slot,row),gesture:profileSetMapGesture(rid,slot,row),profile:profileSetMapProfile(rid,slot,row)]
+    }.findAll { it.button in (1..4) && it.profile!='0' }
+}
+List profileSetMemberIds(String rid,String slot) {
+    // Only the first assigned row for each gesture is effective.
+    profileSetMappings(rid,slot).unique { "${it.button}:${it.gesture}".toString() }.collect { it.profile }.unique()
+}
+String targetProfileSet(String rid,String target) {
+    if (!profileSetSlots(rid) || !target) return null
+    String slot=settings["targetProfileSet_${rid}_${target}"]?.toString()
+    profileSetOptions(rid).containsKey(slot) ? slot : null
+}
+String defaultProfileSet(String rid) {
+    String slot=settings["defaultProfileSet_${rid}"]?.toString()
+    profileSetOptions(rid).containsKey(slot) ? slot : '__global__'
+}
+String selectedProfileSet(String rid) {
+    Map opts=profileSetOptions(rid)
+    String saved=rawDevice(rid)?.currentValue('activeProfileSetId')?.toString()
+    opts.containsKey(saved) ? saved : (targetProfileSet(rid,selectedTarget(rid)) ?: defaultProfileSet(rid))
+}
+def defaultForProfileSet(String rid,String slot) {
+    List members=profileSetMemberIds(rid,slot)
+    List p=members.collect { id -> profilesFor(rid).find { it.id.toString()==id } }.findAll { it }
+    String requested=settings["profileSetDefault_${rid}_${slot}"]?.toString() ?: '__auto__'
+    // Explicit defaults never silently switch to a different function.
+    if (requested=='__none__') return null
+    if (requested!='__auto__') return p.find { it.id.toString()==requested && it.availableForTarget() }
+    List available=p.findAll { it.availableForTarget() }
+    available.find { it.isDefaultProfile() } ?: available.find { true }
+}
+void publishProfileSet(String rid,String slot) {
+    def raw=rawDevice(rid); if (!raw) return
+    Map opts=profileSetOptions(rid)
+    raw.updateProfileSets(opts.collect { id,name -> "${id}: ${name}" }.join(' | '),slot,opts[slot] ?: 'Global assignments')
+}
+void waitForProfileSetFunction(String rid,String reason) {
+    def raw=rawDevice(rid); if (!raw) return
+    raw.cancelModeTimeout()
+    publishSelection(rid,null,false,false,true)
+    raw.markIdle()
+    raw.reportFunctionSelection(reason)
+}
+void activateProfileSet(String rid,String slot) {
+    def raw=rawDevice(rid); if (!raw || !profileSetOptions(rid).containsKey(slot)) return
+    String previous=raw.currentValue('activeProfileSetId')?.toString()
+    if (previous==slot) { publishProfileSet(rid,slot); refreshActive(rid); return }
+    String oldId=raw.currentValue('activeProfileId')?.toString()
+    def old=profilesFor(rid).find { it.id.toString()==oldId }
+    boolean locked=dialLocked(rid)
+    publishProfileSet(rid,slot)
+    if (locked) { publishSelection(rid,null,true); return }
+    // Returning to global assignments preserves a compatible active function.
+    if (slot=='__global__') {
+        if (dialWaiting(rid) && !profileSetSlots(rid)) publishSelection(rid,null)
+        refreshActive(rid)
+        return
+    }
+    String policy=settings["profileSetActivation_${rid}_${slot}"]?.toString() ?: 'retain'
+    if (policy=='retain' && old && profileSetMemberIds(rid,slot).contains(oldId) && old.availableForTarget()) {
+        publishSelection(rid,old)
+        return
+    }
+    finishProfile(old)
+    raw.cancelModeTimeout()
+    if (policy=='wait') {
+        waitForProfileSetFunction(rid,"${profileSetLabel(rid,slot)} selected; select a function.")
+        return
+    }
+    def target=defaultForProfileSet(rid,slot)
+    if (!target) {
+        waitForProfileSetFunction(rid,"${profileSetLabel(rid,slot)} selected; no compatible default. Select a function.")
+        return
+    }
+    // A selection synchronizes the value without commanding the physical device.
+    publishSelection(rid,target)
+    raw.reportFunctionSelection("Selected ${target.profileName()} (profile set ${profileSetLabel(rid,slot)})")
+    target.onSelected()
+    armTimeout(rid)
+}
+void configureProfileSetSelection(String rid) {
+    def raw=rawDevice(rid); if (!raw) return
+    String current=raw.currentValue('activeProfileSetId')?.toString()
+    String linked=targetProfileSet(rid,selectedTarget(rid))
+    Map remembered=state.profileSetBindings ?: [:]
+    String signature="${selectedTarget(rid)}:${linked ?: ''}".toString()
+    boolean bindingChanged=remembered[rid]!=signature
+    remembered[rid]=signature; state.profileSetBindings=remembered
+    Map enabled=state.profileSetEnabled ?: [:]
+    boolean newlyEnabled=profileSetSlots(rid) && enabled[rid]!=true
+    enabled[rid]=!profileSetSlots(rid).isEmpty(); state.profileSetEnabled=enabled
+    if (!profileSetOptions(rid).containsKey(current) || newlyEnabled || (linked && bindingChanged)) {
+        String next=linked ?: defaultProfileSet(rid)
+        if (!current && next=='__global__') publishProfileSet(rid,next)
+        else activateProfileSet(rid,next)
+    } else publishProfileSet(rid,current)
+}
+String resolveProfileSet(String rid,String identifier) {
+    Map opts=profileSetOptions(rid)
+    if (opts.containsKey(identifier)) return identifier
+    List found=opts.findAll { id,name -> name.equalsIgnoreCase(identifier ?: '') }.keySet().toList()
+    found.size()==1 ? found[0].toString() : null
+}
+void selectProfileSetFromRaw(String dni,String identifier) {
+    String rid=dialIdFromDni(dni); if (!rid || settings.enabled==false) return
+    String slot=resolveProfileSet(rid,identifier)
+    if (slot) activateProfileSet(rid,slot)
+    else log.warn 'HTDC: unknown or ambiguous profile set'
+}
+
+void selectTarget(String rid,String identifier,String overrideProfileSet=null) {
     Map opts=targetOptions(rid)
     String slot=opts.containsKey(identifier) ? identifier : null
     if (!slot) {
@@ -388,7 +577,12 @@ void selectTarget(String rid,String identifier) {
         publishTarget(rid,slot)
         dynamicProfiles.each { it.sharedTargetChanged() }
     } else { publishTarget(rid,slot); dynamicProfiles.each { it.sharedTargetChanged() } }
-    refreshActive(rid)
+    String linked=targetProfileSet(rid,slot)
+    Map remembered=state.profileSetBindings ?: [:]
+    remembered[rid]="${slot}:${linked ?: ''}".toString(); state.profileSetBindings=remembered
+    String next=overrideProfileSet ?: linked
+    if (next) activateProfileSet(rid,next)
+    else refreshActive(rid)
 }
 void selectTargetFromRaw(String dni,String identifier) {
     String rid=dialIdFromDni(dni); if (rid && settings.enabled!=false) selectTarget(rid,identifier)
@@ -473,7 +667,22 @@ void buttonGestureFromRaw(String dni, Integer number, String gesture) {
     String rid = dialIdFromDni(dni); if (!rid || settings.enabled == false) return
     List targets=targetSlots(rid).findAll { targetButton(rid,it)==number && targetGesture(rid,it)==gesture && slotDevices(rid,it) }
     if (targets.size()>1) log.warn 'HTDC: duplicate target gesture; lowest target number wins.'
-    if (targets) selectTarget(rid,targets[0].toString())
+    List sets=profileSetSlots(rid).findAll { profileSetButton(rid,it)==number && profileSetGesture(rid,it)==gesture }
+    if (sets.size()>1) log.warn 'HTDC: duplicate profile set selection gesture; lowest set number wins.'
+    String desired=sets ? sets[0].toString() : null
+    if (targets) selectTarget(rid,targets[0].toString(),desired)
+    else if (desired) activateProfileSet(rid,desired)
+    // An explicit mapping reserves the gesture, even if its profile is
+    // paused, deleted or incompatible. Never silently trigger a global action.
+    List assigned=profileSetMappings(rid,selectedProfileSet(rid)).findAll { it.button==number && it.gesture==gesture }
+    if (assigned) {
+        if (assigned.size()>1) log.warn 'HTDC: duplicate profile set mapping; first mapping wins.'
+        String id=assigned[0].profile
+        def mapped=profilesFor(rid).find { it.id.toString()==id }
+        if (mapped) selectProfile(rid,id)
+        else rawDevice(rid)?.reportFunctionSelection("Profile set mapping unavailable: #${id}")
+        return
+    }
     List candidates = profilesFor(rid).findAll { it.selectionButton() == number && it.selectionGesture() == gesture }
     List available = candidates.findAll { it.availableForTarget() }
     if (available.size() > 1) log.warn 'HTDC: duplicate compatible gesture mapping; lowest profile ID wins.'
@@ -503,7 +712,7 @@ void handleHueResource(Map r) {
         String stored=raw.currentValue('activeProfileId')?.toString()
         def configured=profilesFor(rid).find { it.id.toString()==stored }
         if (configured && !configured.availableForTarget()) refreshActive(rid)
-        if (dialLocked(rid) || dialIncompatible(rid) || (idleAction(rid) == 'lock' && !activeProfile(rid))) {
+        if (dialLocked(rid) || dialWaiting(rid) || dialIncompatible(rid) || (idleAction(rid) == 'lock' && !activeProfile(rid))) {
             raw.reportIgnoredRotation(delta)
             return
         }

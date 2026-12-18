@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.1.10 beta
+ * Hue Tap Dial Controller v0.1.11 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -283,7 +283,7 @@ List targetsList() {
 def mainPage() {
     migrateDelivery()
     Map s=spec()
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial function · 0.1.10 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial function · 0.1.11 beta',install:true,uninstall:true) {
         section('Function') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: review the name, targets, synchronization reference and range. Assign a new button/gesture if wanted, then turn off Pause this profile and select Done. No live value or button/default assignment was copied.'
@@ -300,9 +300,10 @@ def mainPage() {
             }
             input 'paused','bool',title:'Pause this profile',defaultValue:false
             input 'buttonNumber','enum',title:'Optional button to select this function',options:['0':'None','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'],defaultValue:'0',submitOnChange:true
+            paragraph 'Individual assignments are global. For a set-only assignment, leave this button at None and add the mapping in the parent profile set.'
             if (selectionButton() > 0) {
                 input 'buttonGesture','enum',title:'Button gesture that selects this function',options:[initial:'Immediate press (legacy)',push:'Single push (short press)',held:'Long press / hold',double:'Double tap',released:'Release (short or long)'],defaultValue:'initial',required:true,submitOnChange:true
-                paragraph 'Immediate press and release also occur during longer gestures. Use Single push, Long press, and Double tap for mutually exclusive mode assignments on the same button.'
+                paragraph 'Immediate press and release also occur during longer gestures. Use Single push, Long press, and Double tap for mutually exclusive assignments.'
             }
             input 'defaultProfile','bool',title:'Preferred default function (unless overridden in parent)',defaultValue:false
         }

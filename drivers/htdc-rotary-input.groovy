@@ -1,6 +1,6 @@
 /*
  * HTDC Rotary Input
- * Hue Tap Dial Controller v0.1.10 beta
+ * Hue Tap Dial Controller v0.1.11 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -34,11 +34,13 @@ metadata {
         attribute 'rotationDirection','string'; attribute 'rotationSteps','number'; attribute 'rotationDuration','number'
         attribute 'rotationDelta','number'; attribute 'rotationSpeed','number'; attribute 'rotationState','string'; attribute 'rotationAction','string'
         attribute 'activeFunction','string'; attribute 'activeProfileId','string'; attribute 'availableFunctions','string'
-        attribute 'dialMode','enum',['active','locked','unassigned','incompatible']
+        attribute 'dialMode','enum',['active','locked','unassigned','incompatible','waiting']
         attribute 'unavailableFunctions','string'; attribute 'functionSelectionStatus','string'
         attribute 'ignoredRotationDelta','number'
         attribute 'rawButtonEvent','string'; attribute 'lastButton','number'; attribute 'buttonGesture','string'
         attribute 'activeTargetId','string'; attribute 'activeTarget','string'; attribute 'availableTargets','string'
+        attribute 'activeProfileSetId','string'; attribute 'activeProfileSet','string'; attribute 'availableProfileSets','string'
+        command 'selectProfileSet', [[name:'Profile set name or ID*',type:'STRING']]
         command 'selectTarget', [[name:'Target name or ID*',type:'STRING']]
         command 'selectFunction', [[name:'Profile name or ID*',type:'STRING']]
         command 'testClockwise', [[name:'Steps*',type:'NUMBER']]
@@ -99,12 +101,16 @@ void markIdle() { sendEvent(name:'rotationState',value:'idle') }
 void updateFunctions(String options,String id,String name,String unavailable='') {
     sendEvent(name:'availableFunctions',value:options); sendEvent(name:'unavailableFunctions',value:unavailable)
     sendEvent(name:'activeProfileId',value:id); sendEvent(name:'activeFunction',value:name)
-    sendEvent(name:'dialMode',value:id=='__locked__'?'locked':(id=='__incompatible__'?'incompatible':(id?'active':'unassigned')))
+    sendEvent(name:'dialMode',value:id=='__locked__'?'locked':(id=='__incompatible__'?'incompatible':(id=='__waiting__'?'waiting':(id?'active':'unassigned'))))
 }
 void reportFunctionSelection(String status) { sendEvent(name:'functionSelectionStatus',value:status,isStateChange:true) }
 void updateTargets(String options,String id,String name) {
     sendEvent(name:'availableTargets',value:options); sendEvent(name:'activeTargetId',value:id); sendEvent(name:'activeTarget',value:name)
 }
+void updateProfileSets(String options,String id,String name) {
+    sendEvent(name:'availableProfileSets',value:options); sendEvent(name:'activeProfileSetId',value:id); sendEvent(name:'activeProfileSet',value:name)
+}
+void selectProfileSet(String id) { parent.selectProfileSetFromRaw(device.deviceNetworkId,id) }
 void selectTarget(String id) { parent.selectTargetFromRaw(device.deviceNetworkId,id) }
 void selectFunction(String id) { parent.selectFromRaw(device.deviceNetworkId,id) }
 Integer tapWindow() { Math.max(200,Math.min(2000,(state.doubleMs ?: 750) as Integer)) }
