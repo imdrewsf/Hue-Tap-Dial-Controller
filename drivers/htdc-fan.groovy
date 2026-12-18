@@ -1,6 +1,6 @@
 /*
  * HTDC Fan
- * Hue Tap Dial Controller v0.1.9 beta
+ * Hue Tap Dial Controller v0.1.10 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *

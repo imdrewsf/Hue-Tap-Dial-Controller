@@ -2,10 +2,10 @@
   "packageName": "Hue Tap Dial Controller",
   "minimumHEVersion": "2.3.9",
   "author": "Andrew Peck",
-  "version": "0.1.9",
-  "dateReleased": "2026-12-17",
+  "version": "0.1.10",
+  "dateReleased": "2026-12-18",
   "documentationLink": "https://github.com/imdrewsf/Hue-Tap-Dial-Controller",
-  "releaseNotes": "Initial public beta. Configurable rotary functions, dynamic target sets, button gestures, virtual devices, and direct Hubitat device control. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License.",
+  "releaseNotes": "Add an optional synchronization reference for each shared target set, with automatic compatible-device fallback. Updated illustrated user guide with fixed, shared and mixed-profile usage examples. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License.",
   "apps": [
     {
       "id": "5198841b-8587-553e-99ba-19e8f4ddeb9b",

@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.1.9 beta
+ * Hue Tap Dial Controller v0.1.10 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -32,7 +32,7 @@ definition(name: 'Hue Tap Dial Controller', namespace: 'imdrewsf', author: 'Andr
 preferences { page(name: 'mainPage') }
 
 def mainPage() {
-    dynamicPage(name: 'mainPage', title: 'Hue Tap Dial Controller · 0.1.9 beta', install: true, uninstall: true) {
+    dynamicPage(name: 'mainPage', title: 'Hue Tap Dial Controller · 0.1.10 beta', install: true, uninstall: true) {
         section('Hue Bridge (one parent instance per bridge)') {
             paragraph 'Independent Hue authorization; no CoCoHue code or credentials are used. Pair the Tap Dial with Hue first.'
             input 'bridgeHost', 'text', title: 'Hue Bridge IPv4 address', required: true, submitOnChange: true
@@ -74,6 +74,12 @@ def mainPage() {
                     String k = "${rid}_${slot}"
                     input "targetName_${k}", 'text', title:"Target ${slot} name", required:false, submitOnChange:true
                     input targetSettingKey(rid,slot), 'capability.*', title:"${targetLabel(rid,slot)} devices", multiple:true, required:false, submitOnChange:true, showFilter:true
+                    if (slotDevices(rid,slot)) {
+                        Map refs=['__auto__':'Automatic (first compatible device)']
+                        slotDevices(rid,slot).each { t -> refs[t.id.toString()]=t.displayName }
+                        input targetReferenceSettingKey(rid,slot), 'enum', title:"${targetLabel(rid,slot)} synchronization reference (optional)", options:refs, defaultValue:'__auto__', required:false, submitOnChange:true
+                        paragraph 'Used by shared profiles with synchronization enabled. If the preferred device is not compatible with the active function or does not expose its synchronization attribute, the first compatible device exposing that attribute is used instead.'
+                    }
                     input "targetButton_${k}", 'enum', title:"Button to select ${targetLabel(rid,slot)}", options:['0':'None','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'], defaultValue:'0', submitOnChange:true
                     if (targetButton(rid,slot)>0) input "targetGesture_${k}", 'enum', title:'Target selection gesture', options:[initial:'Immediate press',push:'Single push',held:'Long press / hold',double:'Double tap',released:'Release'], defaultValue:'push', required:true
                     if (!slotDevices(rid,slot)) paragraph 'No valid devices in this set; it cannot be selected.'
@@ -346,6 +352,16 @@ String selectedTarget(String rid) {
     opts.containsKey(saved) ? saved : (opts.containsKey(preferred) ? preferred : (opts.keySet().find { true } ?: '').toString())
 }
 List selectedTargetDevices(String rid) { slotDevices(rid,selectedTarget(rid)) }
+// The preference belongs to a dial and set, not to an individual function.
+String targetReferenceSettingKey(String rid,String slot) { "targetReference_${rid}_${slot}".toString() }
+String selectedTargetReferenceId(String rid) {
+    String slot=selectedTarget(rid)
+    if (!slot) return null
+    String preferred=settings[targetReferenceSettingKey(rid,slot)]?.toString()
+    if (!preferred || preferred=='__auto__') return null
+    // Ignore stale selections after devices are removed or a set becomes empty.
+    slotDevices(rid,slot).any { it.id.toString()==preferred } ? preferred : null
+}
 String selectedTargetKey(String rid) {
     String slot=selectedTarget(rid)
     slot ? "${slot}:${slotDevices(rid,slot).collect { it.id.toString() }.sort().join(',')}".toString() : ''

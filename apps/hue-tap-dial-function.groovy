@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.1.9 beta
+ * Hue Tap Dial Controller v0.1.10 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -283,7 +283,7 @@ List targetsList() {
 def mainPage() {
     migrateDelivery()
     Map s=spec()
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial function · 0.1.9 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial function · 0.1.10 beta',install:true,uninstall:true) {
         section('Function') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: review the name, targets, synchronization reference and range. Assign a new button/gesture if wanted, then turn off Pause this profile and select Done. No live value or button/default assignment was copied.'
@@ -336,6 +336,7 @@ def mainPage() {
                                 Map attrs=['__auto__':'Automatic (match command to attribute)','__none__':'No synchronization attribute']
                                 universalAttributes().each { a -> attrs[a]=a }
                                 input 'universalAttribute','enum',title:'Synchronization attribute',options:attrs,defaultValue:'__auto__',required:true,submitOnChange:true
+                                if (usesSharedTarget()) paragraph 'The selected set’s preferred reference is used if it supports the command and selected synchronization attribute. Otherwise a compatible device in the set is used.'
                                 String attr=universalSyncAttribute()
                                 if (attr) paragraph "Reading ${attr}: ${universalTarget().currentValue(attr)}. The attribute must report a number or matching choice."
                                 else paragraph 'No matching attribute; the virtual endpoint will maintain its own value. Select an attribute manually if available.'
@@ -365,7 +366,7 @@ def mainPage() {
                     }
                     if (settings.mode in ['heat','cool']) paragraph "Use the hub's temperature scale (${location.temperatureScale}); adjust range accordingly."
                     input 'syncTarget','bool',title:'Synchronize to a reference target',defaultValue:true,submitOnChange:true
-                    if (usesSharedTarget() && settings.syncTarget != false) paragraph 'The first compatible device in the selected set that reports this property is the synchronization reference.'
+                    if (usesSharedTarget() && settings.syncTarget != false) paragraph 'Synchronization uses the preferred reference in the selected set when compatible and exposing this property. Otherwise, the first compatible device exposing this property is used.'
                     if (!usesSharedTarget() && settings.syncTarget != false && settings.targets) input 'referenceId','enum',title:'Reference device (defaults to first selected target)',options:targetsList().collectEntries { [(it.id.toString()):it.displayName] },required:false
                     paragraph 'Companion-created devices are excluded as direct targets to prevent loops.'
                 }
@@ -467,7 +468,9 @@ def referenceDevice() {
     if (usesSharedTarget()) {
         if (settings.mode=='universal' ? !universalSyncAttribute() : settings.syncTarget==false) return null
         String attr=spec().attr
-        return targetsList().find { attr && it.hasAttribute(attr) }
+        List eligible=targetsList().findAll { attr && it.hasAttribute(attr) }
+        String preferred=parent.selectedTargetReferenceId(getDialId())
+        return eligible.find { it.id.toString()==preferred } ?: eligible.find { true }
     }
     if (settings.mode=='universal') { def t=universalTarget(); return t && universalSyncAttribute() ? t : null }
     if (settings.syncTarget == false || settings.mode in ['scene','relative','generic']) return null
