@@ -4,7 +4,7 @@
 
 ### Installation and user guide
 
-Version 0.1.10 beta · December 2026 · Revision 2026121802
+Version 0.1.11 beta · December 2026 · Revision 2026121803
 
 Copyright © 2026 Andrew Peck. Licensed under the MIT License.
 
@@ -45,6 +45,8 @@ Hue Tap Dial Controller is an independent Hubitat integration. It is not affilia
 **Dynamic control**
 
 - [Create shared target sets](#create-shared-target-sets)
+- [Create profile sets](#create-profile-sets)
+- [Example: switch controls for one device](#example-switch-controls-for-one-device)
 - [Compatibility and context-sensitive buttons](#compatibility-and-context-sensitive-buttons)
 - [Synchronization and remembered values](#synchronization-and-remembered-values)
 
@@ -224,7 +226,7 @@ Create the four shared device sets and assign their hold gestures. Create four d
 | **Adjust the color temperature of the office lamps** | 1. Hold button 3.<br>2. Push button 4.<br>3. Turn the dial. |
 | **Dim the kitchen, hallway and mud room lights** | 1. Hold button 4.<br>2. Push button 1.<br>3. Turn the dial. |
 
-A target-only gesture retains the current shared function if it is compatible. Fixed and virtual-only profiles remain available when the shared set changes. Scene selection uses fixed scene slots. Generic numeric and raw relative rotation are virtual-only. Universal device control always includes direct control.
+Without a linked profile-set change, a target-only gesture retains the current shared function if compatible. Fixed and virtual-only profiles remain available when the shared set changes. Scene selection uses fixed scene slots. Generic numeric and raw relative rotation are virtual-only. Universal device control always includes direct control.
 
 [↑ Back to contents](#contents)
 
@@ -737,6 +739,70 @@ In a compatible direct function profile, set Target source to Shared selected ta
 
 [↑ Back to contents](#contents)
 
+## Create profile sets
+
+Device sets determine which devices are controlled. Profile sets determine which function each button and gesture selects. Either can change independently.
+
+### Configure profile sets
+
+1. Create the function profiles you want to use. Leave Optional button to select this function at None if the profile should only be mapped within a profile set.
+2. Open the parent app. Under your dial’s profile sets (optional), enter the number of sets (0–16) and name each one.
+3. Set the number of button mappings (0–20) for each set. For each mapping, select a button, a gesture and an existing function profile.
+4. Optionally assign a button and gesture to select the entire set. Choose its default function and activation behavior.
+5. In shared device selection, choose Profile set to activate with \[target name\]. Select Keep current profile set if the target should not change the mapping. Select Global assignments to return to ordinary mappings.
+6. Choose a Default profile set for use when no valid set is selected, then select Done.
+
+### When a different profile set becomes active
+
+| Activation setting | Result |
+| --- | --- |
+| **Keep current mapped function if compatible, otherwise select default** | Retain a compatible function mapped in the new set. Otherwise select its default. |
+| **Select default function** | Select the set’s default each time a different set is activated. |
+| **Disable rotation until a function is selected** | Wait for an explicit function selection before accepting rotation. |
+
+Choose a specific mapped default, Automatic (preferred or first compatible mapped profile), or None. If no compatible default is available, the dial waits for a function. A set change never unlocks a dial locked by inactivity. Selecting an already-active set does not reset its function.
+
+Global mappings remain available for gestures not assigned in the selected set. An explicit set mapping that is unavailable is rejected, not replaced by a global action. With zero profile sets, existing button assignments work as before.
+
+[↑ Back to contents](#contents)
+
+## Example: switch controls for one device
+
+Select a music player and its Playback set with a hold, then switch to Audio Adjustment with a double tap. The selected player does not change.
+
+### Set up the gestures
+
+| Gesture | Selection |
+| --- | --- |
+| **Hold button 1** | Lights device set + Lighting profile set |
+| **Hold button 2** | Music player device set + Playback profile set |
+| **Double tap button 1** | Playback profile set only |
+| **Double tap button 2** | Audio Adjustment profile set only |
+
+### Map functions within each profile set
+
+| Short push | Lighting | Playback | Audio Adjustment |
+| --- | --- | --- | --- |
+| **Button 1** | Dimmer | Volume | Volume |
+| **Button 2** | Hue | Tuning | Bass |
+| **Button 3** | Saturation | Seek | Treble |
+| **Button 4** | Color temperature | Track skip | Balance |
+
+### Example usage
+
+| Goal | Steps |
+| --- | --- |
+| **Dim the lights** | Hold 1, release, push 1, turn the dial. |
+| **Adjust the music player’s volume** | Hold 2, release, push 1, turn the dial. |
+| **Change the same player’s bass** | Double tap 2, push 2, turn the dial. |
+| **Return to playback and skip tracks** | Double tap 1, push 4, turn the dial. |
+
+*Audio functions depend on the commands provided by the music player’s driver. Use Universal device control for compatible single-value commands. For track skipping, use a Raw relative rotation profile with a rule that sends next or previous track commands. Profile sets can map virtual-only profiles without relying on driver compatibility. Configure rules to act only on the intended profile and target.*
+
+Rule Machine can call selectProfileSet by name or slot number and read activeProfileSet, activeProfileSetId or availableProfileSets on the Rotary Input device. Select the target first, then the profile set, then a function if needed. Global assignments can be selected by name or the ID `__global__`.
+
+[↑ Back to contents](#contents)
+
 ## Compatibility and context-sensitive buttons
 
 HTDC checks whether the current target advertises the command required by a dynamic profile before activating it. The device’s name or category does not determine compatibility.
@@ -751,7 +817,7 @@ HTDC checks whether the current target advertises the command required by a dyna
 
 ### If you switch to an incompatible target
 
-Suppose Hue is active on a color light, then you select a speaker. Hue is deactivated, the rotary becomes unavailable, and no old hue command is redirected to the speaker. Select a compatible function, such as Volume, to enable the dial again. Returning to the light alone does not restore the previous hue mode.
+Without a linked profile-set change, suppose Hue is active on a color light, then you select a speaker. Hue is deactivated, the rotary becomes unavailable, and no old hue command is redirected to the speaker. Select a compatible function, such as Volume, to enable the dial again. Returning to the light alone does not restore the previous hue mode.
 
 Pressing an incompatible function button while a valid function is active rejects the request and retains that valid function. A locked dial stays locked. Button events are still reported to Hubitat.
 
@@ -762,7 +828,7 @@ Pressing an incompatible function button while a valid function is active reject
 | **Hold button 1** | Dimmer | Volume | Position |
 | **Hold button 2** | Hue | No assignment | Tilt |
 
-Create a separate dynamic profile for each function, assigning the same hold gesture where appropriate. The first compatible mapped profile is chosen. If multiple matching profiles are compatible, the earliest numbered profile is selected. If a single gesture selects both a set and a function, the set is selected first.
+Create a separate dynamic profile for each function, assigning the same hold gesture where appropriate. For global assignments, the first compatible mapped profile is chosen. If multiple matching profiles are compatible, the earliest numbered profile is selected. If a single gesture selects both a set and a function, the set is selected first.
 
 > [!NOTE]
 > **Mixed device sets** A function is available if at least one member of the set supports it. Commands go only to compatible members. A group of lights and speakers may have more than one compatible function, so use distinct gestures if you need to control them separately.
@@ -849,7 +915,7 @@ Decide whether the dial keeps the last selected function, returns to a home func
 3. Choose **Default profile (specific device/function)**. Pick a specific configured profile, including any duplicate profile, or select the automatic choice.
 4. For automatic selection, mark the preferred profile using **Preferred default function** in that profile’s Function section. Save the parent.
 
-Automatic selection uses the first available compatible preferred profile, or the first compatible enabled profile. An explicitly selected default that is incompatible with the current target does not switch to an unrelated function. The dial waits for you to select a compatible one.
+The active profile set’s default takes priority over the global default. Automatic selection prefers a compatible profile marked as default, then the first compatible profile in scope. An explicitly selected default that is incompatible with the current target does not switch to an unrelated function. The dial waits for you to select a compatible one.
 
 ### The timer in daily use
 
@@ -857,7 +923,7 @@ Automatic selection uses the first available compatible preferred profile, or th
 | --- | --- | --- |
 | Timer begins. | Each accepted rotation restarts it. | Default or lock takes effect at timeout. |
 
-A button that only selects a target does not restart the timer or unlock the dial. A mode-selection gesture or Select Function command can unlock it, provided the profile is compatible. Physical button reports remain available in every mode.
+A target-only button without a profile-set change does not restart the timer or unlock the dial. A mode-selection gesture or Select Function command can unlock it, provided the profile is compatible. Physical button reports remain available in every mode.
 
 > [!NOTE]
 > **Example** For a hallway dial, choose Return to default function with 10 seconds and set Hallway Dimmer as the default. For a bedside dial, choose Disable rotary until a function is selected to avoid accidental adjustments.
@@ -912,8 +978,8 @@ Each discovered dial creates a raw Rotary input device. Each profile creates its
 
 | Device and command | Use |
 | --- | --- |
-| **Rotary input: selectTarget** | Select a named shared set or its slot number. Example: Kitchen. |
-| **Rotary input: selectFunction** | Select a unique profile name or its numeric profile ID. Example: Shared Hue. |
+| **Rotary input: selectTarget** | Select a named shared set or slot number. A linked profile set may also change. |
+| **Rotary input: selectFunction** | Select a unique profile name or its numeric profile ID. Use selectProfileSet to select a named set or slot number first. |
 | **Profile: Select Function** | Make that specific profile the active one. No name parameter required. |
 | **Profile: Set Value** | Set a value on the profile. Direct profiles send it to the configured or currently shared target, even if that profile is not the active dial mode. |
 
@@ -942,6 +1008,6 @@ Hue Tap Dial Controller is an independent Hubitat integration. It is not affilia
 
 Project and source code: [Hue Tap Dial Controller on GitHub](https://github.com/imdrewsf/Hue-Tap-Dial-Controller)
 
-AI tools were used to support various stages of development, testing and documentation.
+AI tools were used to support various stages of software development, testing and documentation.
 
 [↑ Back to contents](#contents)
