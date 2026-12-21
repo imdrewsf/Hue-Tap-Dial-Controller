@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.1.11 beta
+ * Hue Tap Dial Controller v0.3.16 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -189,6 +189,8 @@ Map duplicateConfiguration() {
         if (key == 'delivery' && value == 'combined') value = 'direct'
         if (value != null) result[key] = [type:type, value:value instanceof Collection ? value.collect { it.toString() } : value]
     }
+    result.delivery=[type:'enum',value:direct()?'direct':'virtual']
+    result.targetSource=[type:'enum',value:usesSharedTarget()?'shared':'fixed']
     if (settings.mode == 'universal') {
         String key = universalTargetSettingKey()
         if (key=='universalSensor') result.universalPicker=[type:'enum',value:'sensor']
@@ -231,6 +233,40 @@ String importDuplicate(Map config, String name) {
     state.copyReview = true
     failed ? "Some settings could not be copied: ${failed.join(', ')}. Reselect them.".toString() : 'Settings copied; verify the target device selections.'
 }
+String profileKind() {
+    if (state.profileKind in ['fixed','dynamic','virtual']) return state.profileKind.toString()
+    if (!settings.mode && !settings.delivery && !settings.targetSource) return 'virtual'
+    usesSharedTarget() ? 'dynamic' : direct() ? 'fixed' : 'virtual'
+}
+String profileKindLabel() { [fixed:'Fixed device profile',dynamic:'Dynamic device profile',virtual:'Virtual profile'][profileKind()] }
+String profileStateLabel() { settings.paused==true ? 'Paused' : state.configured==true ? 'Ready' : 'Needs setup' }
+Map functionOptionsFor(String kind) {
+    Map choices=types()
+    if (kind=='fixed') choices=choices.findAll { k,v -> !(k in ['generic','relative']) }
+    else if (kind=='dynamic') choices=choices.findAll { k,v -> !(k in ['scene','generic','relative']) }
+    else if (kind=='virtual') choices=choices.findAll { k,v -> k!='universal' }
+    choices
+}
+void prepareNewProfile(String rid,String kind,String name) {
+    if (state.createdMode || virtualDevice() || !(kind in ['fixed','dynamic','virtual']) || !parent.dialOptions().containsKey(rid)) throw new IllegalStateException('Cannot prepare this profile')
+    state.profileKind=kind
+    state.configured=false
+    app.updateSetting('dial',[type:'enum',value:rid])
+    app.updateSetting('profileLabel',[type:'text',value:name])
+    app.updateSetting('paused',[type:'bool',value:false])
+    app.updateSetting('delivery',[type:'enum',value:kind=='virtual'?'virtual':'direct'])
+    app.updateSetting('targetSource',[type:'enum',value:kind=='dynamic'?'shared':'fixed'])
+    app.updateLabel(name)
+}
+// Drafts from earlier versions can choose a category once. Existing configured
+// profiles retain the exact original delivery and target-source settings.
+void applyDraftKind() {
+    if (state.createdMode || state.profileKind || !(settings.draftKind in ['fixed','dynamic','virtual'])) return
+    String kind=settings.draftKind.toString()
+    state.profileKind=kind
+    app.updateSetting('delivery',[type:'enum',value:kind=='virtual'?'virtual':'direct'])
+    app.updateSetting('targetSource',[type:'enum',value:kind=='dynamic'?'shared':'fixed'])
+}
 boolean profileEnabled() { settings.paused != true && state.configured == true }
 boolean isDefaultProfile() { settings.defaultProfile == true }
 Integer selectionButton() { (settings.buttonNumber ?: '0') as Integer }
@@ -239,7 +275,11 @@ String dni() { "htdc-profile-${app.id}" }
 def virtualDevice() { getChildDevice(dni()) }
 // The old combined setting had exactly the same behavior as direct.
 // Keep the alias at runtime until a previously installed profile is opened or saved.
-boolean direct() { settings.mode=='universal' || (settings.delivery in ['direct','combined'] && spec().cap != null) }
+boolean direct() {
+    if (state.profileKind=='virtual') return false
+    if (state.profileKind in ['fixed','dynamic']) return spec().cap!=null
+    settings.mode=='universal' || (settings.delivery in ['direct','combined'] && spec().cap != null)
+}
 void migrateDelivery() {
     if (settings.delivery == 'combined') {
         try { app.updateSetting('delivery',[type:'enum',value:'direct']) }
@@ -247,7 +287,7 @@ void migrateDelivery() {
     }
 }
 boolean supportsSharedTarget() { settings.mode && !(settings.mode in ['scene','relative','generic']) && spec().cap != null }
-boolean usesSharedTarget() { settings.targetSource=='shared' && direct() && supportsSharedTarget() }
+boolean usesSharedTarget() { (state.profileKind ? state.profileKind=='dynamic' : settings.targetSource=='shared') && direct() && supportsSharedTarget() }
 boolean sharedCompatible(t) {
     if (!t || t.deviceNetworkId?.startsWith('htdc-')) return false
     if (settings.mode=='universal') {
@@ -282,46 +322,39 @@ List targetsList() {
 }
 def mainPage() {
     migrateDelivery()
+    applyDraftKind()
     Map s=spec()
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial function · 0.1.11 beta',install:true,uninstall:true) {
-        section('Function') {
+    String kind=profileKind()
+    boolean orphanDraft=!state.createdMode && !state.profileKind && !state.copyReview
+    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.3.16 beta",install:true,uninstall:true) {
+        section('Function profile') {
             if (state.copyReview) {
-                paragraph 'Duplicated profile: review the name, targets, synchronization reference and range. Assign a new button/gesture if wanted, then turn off Pause this profile and select Done. No live value or button/default assignment was copied.'
+                paragraph 'Duplicated profile: check its devices and settings, then turn off Pause and select Done. Configure its button assignments separately in the controller.'
                 if (state.copyFailed) paragraph "Settings requiring review: ${state.copyFailed.join(', ')}"
-                List missing = (state.copyExpectedTargets ?: []).findAll { !settings[it] }
+                List missing=(state.copyExpectedTargets ?: []).findAll { !settings[it] }
                 if (missing) paragraph "Reselect target devices: ${missing.join(', ')}"
             }
-            input 'profileLabel','text',title:'Function / device name',required:true,submitOnChange:true
-            if (state.createdMode) {
-                paragraph "Dial: ${parent.dialOptions()[settings.dial] ?: settings.dial} · ${types()[settings.mode]}. To change dial or type, create a new profile."
+            input 'profileLabel','text',title:'Profile name',required:true,submitOnChange:true
+            if (settings.dial) paragraph "Tap Dial: ${parent.dialOptions()[settings.dial] ?: settings.dial}"
+            else input 'dial','enum',title:'Tap Dial',options:parent.dialOptions(),required:true,submitOnChange:true
+            if (orphanDraft) {
+                input 'draftKind','enum',title:'Profile type',options:[fixed:'Fixed device profile',dynamic:'Dynamic device profile',virtual:'Virtual profile'],defaultValue:kind,required:true,submitOnChange:true
+                paragraph 'Choose the type of this unfinished profile.'
             } else {
-                input 'dial','enum',title:'Rotary device',options:parent.dialOptions(),required:true,submitOnChange:true
-                input 'mode','enum',title:'Function type',options:types(),required:true,submitOnChange:true
+                paragraph "Profile type: ${profileKindLabel()}"
+                if (state.createdMode) paragraph "Function: ${types()[settings.mode]}. Create another profile to use a different function or type."
+                else input 'mode','enum',title:'Function type',options:functionOptionsFor(kind),required:true,submitOnChange:true
             }
             input 'paused','bool',title:'Pause this profile',defaultValue:false
-            input 'buttonNumber','enum',title:'Optional button to select this function',options:['0':'None','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'],defaultValue:'0',submitOnChange:true
-            paragraph 'Individual assignments are global. For a set-only assignment, leave this button at None and add the mapping in the parent profile set.'
-            if (selectionButton() > 0) {
-                input 'buttonGesture','enum',title:'Button gesture that selects this function',options:[initial:'Immediate press (legacy)',push:'Single push (short press)',held:'Long press / hold',double:'Double tap',released:'Release (short or long)'],defaultValue:'initial',required:true,submitOnChange:true
-                paragraph 'Immediate press and release also occur during longer gestures. Use Single push, Long press, and Double tap for mutually exclusive assignments.'
-            }
-            input 'defaultProfile','bool',title:'Preferred default function (unless overridden in parent)',defaultValue:false
         }
-        if (settings.mode) {
-            section('Output') {
-                if (settings.mode=='universal') paragraph 'Universal direct control includes a virtual numeric endpoint for Rule Machine and function selection.'
-                else if (s.cap) {
-                    input 'delivery','enum',title:'Output method',options:[virtual:'Virtual only',direct:'Direct target control'],defaultValue:'virtual',required:true,submitOnChange:true
-                    paragraph 'Direct target control also sends commands to the selected devices.'
-                } else paragraph 'Virtual output only. Use Rule Machine or another app to consume the value.'
-                paragraph 'The virtual device always reports the function value and is available for automations and function selection.'
-                if (direct() && supportsSharedTarget()) {
-                    input 'targetSource','enum',title:'Target source',options:[fixed:'Fixed devices (this profile)',shared:'Shared selected target (dynamic)'],defaultValue:'fixed',required:true,submitOnChange:true
-                    if (usesSharedTarget()) paragraph 'This profile follows the target set selected in the parent app. It can be selected only if at least one device supports its command. Incompatible devices are skipped; no fallback to fixed devices.'
-                }
+        if (settings.mode && !orphanDraft) {
+            section(kind=='fixed'?'Devices to control':kind=='dynamic'?'Dynamic device profile settings':'Virtual output settings') {
+                if (kind=='dynamic') paragraph 'The dial adjusts compatible devices in the selected device set. Choose the function settings here; choose devices separately under Dial-controlled device sets in the controller.'
+                else if (kind=='virtual') paragraph 'This profile reports a value through its virtual device. It does not control physical devices directly.'
+                else paragraph 'This profile always controls its assigned device or group, regardless of which device set is selected.'
                 if (settings.mode == 'fan') input 'fanOptions','enum',title:'Supported speeds (fixed order)',options:['off','low','medium-low','medium','medium-high','high','auto'],multiple:true,defaultValue:['off','low','medium','high'],submitOnChange:true
                 if (settings.mode=='universal') {
-                    input universalTargetSettingKey(),'capability.*',title:usesSharedTarget()?'Template device (for command discovery)':'Target device',multiple:false,required:true,submitOnChange:true,showFilter:true
+                    input universalTargetSettingKey(),'capability.*',title:usesSharedTarget()?'Example device (choose a compatible command)':'Device to control',multiple:false,required:true,submitOnChange:true,showFilter:true
                     if (universalTarget()) {
                         input 'universalUntyped','bool',title:'Show custom setters with missing parameter metadata (advanced)',defaultValue:false,submitOnChange:true
                         Map choices=universalCommands()
@@ -366,8 +399,8 @@ def mainPage() {
                         if (settings.forceSaturation) input 'hueSaturation','number',title:'Color saturation (%)',range:'1..100',defaultValue:100,required:true
                     }
                     if (settings.mode in ['heat','cool']) paragraph "Use the hub's temperature scale (${location.temperatureScale}); adjust range accordingly."
-                    input 'syncTarget','bool',title:'Synchronize to a reference target',defaultValue:true,submitOnChange:true
-                    if (usesSharedTarget() && settings.syncTarget != false) paragraph 'Synchronization uses the preferred reference in the selected set when compatible and exposing this property. Otherwise, the first compatible device exposing this property is used.'
+                    input 'syncTarget','bool',title:'Start adjustments from the device’s current value',defaultValue:true,submitOnChange:true
+                    if (usesSharedTarget() && settings.syncTarget != false) paragraph 'Uses the selected device set’s reference when it can report this function. Otherwise, uses the first compatible device that reports the value.'
                     if (!usesSharedTarget() && settings.syncTarget != false && settings.targets) input 'referenceId','enum',title:'Reference device (defaults to first selected target)',options:targetsList().collectEntries { [(it.id.toString()):it.displayName] },required:false
                     paragraph 'Companion-created devices are excluded as direct targets to prevent loops.'
                 }
@@ -388,15 +421,21 @@ def mainPage() {
                     }
                     input 'wrap','bool',title:'Wrap maximum back to minimum',defaultValue:settings.mode in ['hue','scene'] || (settings.mode=='universal' && settings.universalCommand=='setHue')
                     input 'reverse','bool',title:'Reverse direction',defaultValue:false
-                    input 'timing','enum',title:'Direct target command timing',options:[live:'Live, rate limited',final:'When rotation stops'],defaultValue:settings.mode in ['blinds','scene'] ? 'final':'live'
-                    input 'intervalMs','number',title:'Minimum interval between direct commands (ms)',range:'100..5000',defaultValue:250,required:true
+                    if (direct()) {
+                        input 'timing','enum',title:'When to update devices',options:[live:'While turning (rate limited)',final:'When rotation stops'],defaultValue:settings.mode in ['blinds','scene'] ? 'final':'live'
+                        input 'intervalMs','number',title:'Minimum interval between direct commands (ms)',range:'100..5000',defaultValue:250,required:true
+                    }
                     input 'idleMs','number',title:'Rotation stop timeout (ms)',range:'300..5000',defaultValue:700,required:true
                 } else { input 'reverse','bool',title:'Reverse signed movement',defaultValue:false; paragraph 'Every rotation report produces a signed value, even if identical to the last report.' }
+            }
+            section('Optional default preference') {
+                input 'defaultProfile','bool',title:'Prefer this profile when automatic function selection is used',defaultValue:false
+                paragraph 'A specific default selected in Dial behavior or a button layout takes priority.'
             }
             section('Status') {
                 paragraph "${virtualDevice() ? 'Virtual device: '+virtualDevice().displayName : 'Virtual device will be created on Done.'}"
                 if (usesSharedTarget()) {
-                    paragraph "Current shared target: ${parent.targetOptions(getDialId())[parent.selectedTarget(getDialId())] ?: 'None'}"
+                    paragraph "Selected device set: ${parent.targetOptions(getDialId())[parent.selectedTarget(getDialId())] ?: 'None'}"
                     paragraph "Availability: ${availableForTarget() ? 'Selectable' : 'Unavailable — no compatible device in current set'}"
                     paragraph "Compatible devices: ${targetsList().collect { it.displayName }.join(', ') ?: 'None'}"
                     List skipped=(parent.selectedTargetDevices(getDialId()) ?: []).findAll { !sharedCompatible(it) }
@@ -416,8 +455,22 @@ def updated() {
 def uninstalled() { unschedule(); unsubscribe(); state.configured=false; parent.profileChanged(getDialId()) }
 void initialize() {
     migrateDelivery()
+    applyDraftKind()
     unsubscribe(); unschedule(); state.pending=null; state.rotating=false
     if (!settings.dial || !settings.mode || !settings.profileLabel) return
+    if (state.profileKind && !functionOptionsFor(profileKind()).containsKey(settings.mode)) {
+        state.error='Choose a function supported by this profile type.'
+        state.configured=false
+        parent.profileChanged(getDialId())
+        return
+    }
+    if (state.profileKind && direct() && !usesSharedTarget() && settings.mode!='universal' &&
+        (settings.mode=='scene' ? (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).any { !settings["scene${it}"] } : !targetsList())) {
+        state.error='Select the required device or scene switches before using this fixed device profile.'
+        state.configured=false
+        parent.profileChanged(getDialId())
+        return
+    }
     if (state.copyReview && settings.paused != true) {
         // An unpaused copy is allowed only after its selected direct targets exist.
         boolean missing = direct() && !usesSharedTarget() && (settings.mode == 'scene' ? (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).any { !settings["scene${it}"] } : !targetsList())

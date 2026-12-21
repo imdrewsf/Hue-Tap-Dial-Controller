@@ -5,8 +5,8 @@
     {
       "name": "Hue Tap Dial Controller",
       "category": "Convenience",
-      "location": "https://raw.githubusercontent.com/imdrewsf/Hue-Tap-Dial-Controller/main/hpm/packageManifest.json",
-      "description": "Use the Hue Tap dial to control lights, speakers, blinds and other Hubitat devices through configurable rotary functions and button gestures. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License.",
+      "location": "https://raw.githubusercontent.com/imdrewsf/Hue-Tap-Dial-Controller/refs/heads/main/hpm/packageManifest.json",
+      "description": "Control lights, speakers, blinds and other Hubitat devices with the Hue Tap Dial. Create rotary function profiles, dial-controlled device sets and button layout presets. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License.",
       "tags": [
         "Buttons",
         "Lights & Switches",

@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.1.11 beta
+ * Hue Tap Dial Controller v0.3.16 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -29,154 +29,652 @@
 
 definition(name: 'Hue Tap Dial Controller', namespace: 'imdrewsf', author: 'Andrew Peck',
     description: 'Use Hue Bridge rotary controls as universal Hubitat inputs.', category: 'Convenience', singleInstance: false)
-preferences { page(name: 'mainPage') }
+preferences {
+    page(name:'mainPage')
+    page(name:'bridgePage')
+    page(name:'dialPage')
+    page(name:'functionsPage')
+    page(name:'setupPage')
+    page(name:'deviceSetsPage')
+    page(name:'deviceSetPage')
+    page(name:'profileSetsPage')
+    page(name:'profileSetPage')
+    page(name:'mappingPage')
+    page(name:'buttonMapPage')
+    page(name:'dialBehaviorPage')
+    page(name:'removeSetPage')
+}
 
 def mainPage() {
-    dynamicPage(name: 'mainPage', title: 'Hue Tap Dial Controller · 0.1.11 beta', install: true, uninstall: true) {
-        section('Hue Bridge (one parent instance per bridge)') {
-            paragraph 'Independent Hue authorization; no CoCoHue code or credentials are used. Pair the Tap Dial with Hue first.'
-            input 'bridgeHost', 'text', title: 'Hue Bridge IPv4 address', required: true, submitOnChange: true
-            input 'authorize', 'button', title: 'Authorize (press the physical Hue link button first)'
-            paragraph(state.notice ?: 'Not yet authorized.')
-            if (state.key && state.authorizedHost == settings.bridgeHost?.trim()) {
-                input 'discover', 'button', title: 'Discover / refresh rotary devices'
-                paragraph "Discovered rotary devices: ${(state.dials ?: [:]).size()}"
-                (state.dials ?: [:]).each { rid, entry -> paragraph "${entry.name} — ${entry.model ?: 'rotary device'}" }
-                input 'enabled', 'bool', title: 'Enable event listener', defaultValue: true, submitOnChange: true
-                input 'debugLogging', 'bool', title: 'Log incoming rotary and button reports', defaultValue: false, submitOnChange: true
-                paragraph "Event stream: ${bridgeDevice()?.currentValue('connectionStatus') ?: 'Save this app to start'}"
-                input 'reconnect', 'button', title: 'Reconnect event stream'
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.3.16 beta',install:true,uninstall:true) {
+        if (!state.ready || !state.key || state.authorizedHost != settings.bridgeHost?.trim()) {
+            section('Connect your Hue Bridge') { bridgeInputs() }
+        } else {
+            section('Hue Bridge') {
+                paragraph "Bridge: ${settings.bridgeHost} · ${bridgeDevice()?.currentValue('connectionStatus') ?: 'Not started'}"
+                href(name:'bridgeSettings',page:'bridgePage',title:'Bridge settings and discovery',description:'Authorization, discover dials, reconnect and logging')
             }
         }
-        section('Function profiles') {
-            if (state.ready && (state.dials ?: [:])) {
-                paragraph 'Create as many profiles of any function type as needed, each with its own name, targets, value and button gesture. Multiple dimmer or color profiles can share the same dial.'
-                app(name: 'profiles', appName: 'Hue Tap Dial Function', namespace: 'imdrewsf', title: 'Add function profile', multiple: true)
-                Map copies = [:]
-                (childApps ?: []).findAll { it.canDuplicate() }.sort { it.id as Long }.each { pr ->
-                    copies[pr.id.toString()] = profileOption(pr)
-                }
-                if (copies) {
-                    input 'duplicateSource', 'enum', title: 'Profile to duplicate', options: copies, required: false, submitOnChange: true
-                    if (copies.containsKey(settings.duplicateSource?.toString())) {
-                        input 'duplicateProfile', 'button', title: 'Duplicate selected profile'
-                        paragraph 'The copy starts paused, with no button or default assignment. Open it, review its targets, give it a name and unpause when ready.'
-                    }
-                }
-                if (state.copyNotice) paragraph state.copyNotice
-            } else { paragraph 'Authorize, discover, then select Done. Reopen this app to add functions.' }
-        }
-        (state.dials ?: [:]).each { rid, entry ->
-            section("${entry.name} — profile sets (optional)") {
-                paragraph 'Profile sets change the functions assigned to buttons. Create function profiles first, then reuse them in any set. Individual profile button assignments remain global.'
-                input "profileSetCount_${rid}", 'number', title:'Number of profile sets (0–16)', range:'0..16', defaultValue:0, required:true, submitOnChange:true
-                Map profileChoices = ['0':'No assignment']
-                profilesFor(rid).each { pr -> profileChoices[pr.id.toString()] = profileOption(pr) }
-                profileSetSlots(rid).each { slot ->
-                    String k = "${rid}_${slot}"
-                    input "profileSetName_${k}", 'text', title:"Profile set ${slot} name", required:false, submitOnChange:true
-                    String name = profileSetLabel(rid,slot)
-                    input "profileSetButton_${k}", 'enum', title:"Button to select ${name} (optional)", options:buttonOptions(), defaultValue:'0', submitOnChange:true
-                    if (profileSetButton(rid,slot)>0) input "profileSetGesture_${k}", 'enum', title:"Gesture to select ${name}", options:gestureOptions(), defaultValue:'double', required:true, submitOnChange:true
-                    input "profileSetMapCount_${k}", 'number', title:"${name}: number of button mappings (0–20)", range:'0..20', defaultValue:0, required:true, submitOnChange:true
-                    profileSetRows(rid,slot).each { row ->
-                        String m = "${k}_${row}"
-                        input "profileSetMapButton_${m}", 'enum', title:"${name} mapping ${row}: button", options:buttonOptions(), defaultValue:'0', submitOnChange:true
-                        if (profileSetMapButton(rid,slot,row)>0) {
-                            input "profileSetMapGesture_${m}", 'enum', title:'Button gesture', options:gestureOptions(), defaultValue:'push', required:true, submitOnChange:true
-                            Map choices = profileChoices + [:]
-                            String saved = profileSetMapProfile(rid,slot,row)
-                            if (saved && !choices.containsKey(saved)) choices[saved] = "Unavailable profile #${saved}"
-                            input "profileSetMapProfile_${m}", 'enum', title:'Function profile to select', options:choices, defaultValue:'0', required:true, submitOnChange:true
-                        }
-                    }
-                    Map defaults = ['__auto__':'Automatic (preferred or first compatible mapped profile)','__none__':'None (wait for function selection)']
-                    profileSetMemberIds(rid,slot).each { id -> defaults[id] = profileChoices[id] ?: "Unavailable profile #${id}" }
-                    String savedDefault = settings["profileSetDefault_${k}"]?.toString()
-                    if (savedDefault && !defaults.containsKey(savedDefault)) defaults[savedDefault] = "Unavailable or unmapped profile #${savedDefault}"
-                    input "profileSetDefault_${k}", 'enum', title:"${name}: default function", options:defaults, defaultValue:'__auto__', required:true, submitOnChange:true
-                    input "profileSetActivation_${k}", 'enum', title:"When ${name} becomes active", options:[retain:'Keep current mapped function if compatible, otherwise select default','default':'Select default function',wait:'Disable rotation until a function is selected'], defaultValue:'retain', required:true, submitOnChange:true
-                    Map dup = profileSetMappings(rid,slot).groupBy { "${it.button}:${it.gesture}" }
-                    dup.findAll { key, vals -> vals.size()>1 }.each { key, vals -> paragraph "Warning: duplicate ${name} mapping ${key}; first mapping wins." }
-                }
-                if (profileSetSlots(rid)) {
-                    input "defaultProfileSet_${rid}", 'enum', title:'Default profile set (when no valid selection exists)', options:profileSetOptions(rid), defaultValue:'__global__', required:true, submitOnChange:true
-                    paragraph "Active profile set: ${profileSetLabel(rid,selectedProfileSet(rid))}"
-                    paragraph 'A set mapping overrides the global mapping for that gesture, even when the mapped profile is unavailable. Unmapped gestures use global assignments. Set changes do not unlock an inactivity-locked dial.'
-                    Map dup = profileSetSlots(rid).findAll { profileSetButton(rid,it)>0 }.groupBy { "${profileSetButton(rid,it)}:${profileSetGesture(rid,it)}" }
-                    dup.findAll { key, vals -> vals.size()>1 }.each { key, vals -> paragraph "Warning: duplicate profile set selection gesture ${key}; lowest set number wins." }
-                }
-            }
-            section("${entry.name} — shared device selection (optional)") {
-                paragraph 'Create named target sets once, then opt individual function profiles into Shared selected target. Fixed-target profiles are unaffected.'
-                input "targetCount_${rid}", 'number', title:'Number of selectable target sets (0–16)', range:'0..16', defaultValue:0, required:true, submitOnChange:true
-                targetSlots(rid).each { slot ->
-                    String k = "${rid}_${slot}"
-                    input "targetName_${k}", 'text', title:"Target ${slot} name", required:false, submitOnChange:true
-                    input targetSettingKey(rid,slot), 'capability.*', title:"${targetLabel(rid,slot)} devices", multiple:true, required:false, submitOnChange:true, showFilter:true
-                    if (slotDevices(rid,slot)) {
-                        Map refs=['__auto__':'Automatic (first compatible device)']
-                        slotDevices(rid,slot).each { t -> refs[t.id.toString()]=t.displayName }
-                        input targetReferenceSettingKey(rid,slot), 'enum', title:"${targetLabel(rid,slot)} synchronization reference (optional)", options:refs, defaultValue:'__auto__', required:false, submitOnChange:true
-                        paragraph 'Used by shared profiles with synchronization enabled. If the preferred device is not compatible with the active function or does not expose its synchronization attribute, the first compatible device exposing that attribute is used instead.'
-                    }
-                    if (profileSetSlots(rid)) {
-                        Map links = ['__keep__':'Keep current profile set'] + profileSetOptions(rid)
-                        input "targetProfileSet_${k}", 'enum', title:"Profile set to activate with ${targetLabel(rid,slot)}", options:links, defaultValue:'__keep__', required:false, submitOnChange:true
-                    }
-                    input "targetButton_${k}", 'enum', title:"Button to select ${targetLabel(rid,slot)}", options:['0':'None','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'], defaultValue:'0', submitOnChange:true
-                    if (targetButton(rid,slot)>0) input "targetGesture_${k}", 'enum', title:'Target selection gesture', options:[initial:'Immediate press',push:'Single push',held:'Long press / hold',double:'Double tap',released:'Release'], defaultValue:'push', required:true
-                    if (!slotDevices(rid,slot)) paragraph 'No valid devices in this set; it cannot be selected.'
-                }
-                Map opts=targetOptions(rid)
-                if (opts) {
-                    input "defaultTarget_${rid}", 'enum', title:'Default target set (used when no valid target is selected)', options:opts, required:false, submitOnChange:true
-                    paragraph "Selected target: ${opts[selectedTarget(rid)] ?: 'None'}"
-                    paragraph 'Target-only gestures retain a compatible function unless an associated profile set changes it. They never unlock an inactivity-locked dial. The target is selected first, then the profile set, then the function. Idle timeout changes only the function.'
-                    paragraph 'Single push, long press and double tap are mutually exclusive. Immediate press and release can also occur during long presses or double taps.'
-                    Map mappings=targetSlots(rid).findAll { targetButton(rid,it)>0 && slotDevices(rid,it) }.groupBy { "${targetButton(rid,it)}:${targetGesture(rid,it)}" }
-                    mappings.findAll { key, vals -> vals.size()>1 }.each { key, vals -> paragraph "Warning: duplicate target gesture ${key}; lowest target number wins." }
-                }
-            }
-            section("${entry.name} — dial mode and buttons") {
-                String k = "idleAction_${rid}"
-                input k, 'enum', title: 'After rotary inactivity', options:[keep:'Keep current function',revert:'Return to default function',lock:'Disable rotary until a function is selected'], defaultValue:'keep', required:true, submitOnChange:true
-                if (idleAction(rid) != 'keep') {
-                    input "idleSeconds_${rid}", 'number', title:'Inactivity timeout (seconds)', range:'1..86400', defaultValue:15, required:true
-                    paragraph 'The timer starts when a mode is selected and restarts on every accepted rotary report. Other button events do not restart it.'
-                }
-                if (idleAction(rid) != 'lock') {
-                    Map choices = ['__auto__':'Use compatible profile marked default (otherwise first compatible profile)']
-                    profilesFor(rid).each { pr -> choices[pr.id.toString()] = profileOption(pr) + (pr.availableForTarget() ? '' : ' (unavailable for current target)') }
-                    input "defaultId_${rid}", 'enum', title:'Default profile (specific device/function)', options:choices, defaultValue:'__auto__', required:true, submitOnChange:true
-                    if (profileSetSlots(rid)) paragraph 'The selected profile set has its own default and takes priority over this global default.'
-                    paragraph "Resolved default: ${defaultProfileFor(rid)?.profileName() ?: 'None compatible'}"
-                    if (!defaultProfileFor(rid) && profilesFor(rid)) paragraph 'A configured default that is incompatible with the current target will leave the dial waiting for a compatible function.'
-                    if (idleAction(rid) == 'keep') paragraph 'Used when there is no active profile. Does not interrupt an already selected profile.'
-                    String savedId = settings["defaultId_${rid}"]?.toString()
-                    if (savedId && savedId != '__auto__' && !choices.containsKey(savedId)) paragraph 'Warning: selected default is paused, missing, or not configured. Select an enabled profile; automatic fallback is in use.' 
-                }
-                if (idleAction(rid) == 'lock') paragraph 'Starts locked when this policy is first applied. A mode gesture or Select Function unlocks it. Normal rotary events and profile output are suppressed while locked; all button events remain available.'
-                input "doubleMs_${rid}", 'number', title:'Double-tap recognition window (ms)', range:'200..2000', defaultValue:750, required:true
-                paragraph 'Single push is reported after a short release and the double-tap window. A rotation after release commits a pending single push immediately. Hold and double tap do not also produce a single push. Immediate press is available separately for mode assignment.'
-                def raw = rawDevice(rid)
-                paragraph "Active function: ${raw?.currentValue('activeFunction') ?: 'None'}; mode: ${raw?.currentValue('dialMode') ?: 'Not initialized'}"
-                List unavailable = profilesFor(rid).findAll { !it.availableForTarget() }
-                if (unavailable) paragraph "Unavailable for selected target: ${unavailable.collect { it.profileName() }.join(', ')}"
-                if (raw?.currentValue('functionSelectionStatus')) paragraph "Last function selection: ${raw.currentValue('functionSelectionStatus')}"
-                List mapped = profilesFor(rid).findAll { it.selectionButton() > 0 }
-                if (mapped) {
-                    paragraph 'Global button assignments (individual profiles):'
-                    mapped.sort { it.selectionButton() }.each { pr -> paragraph "Button ${pr.selectionButton()} · ${pr.selectionGestureLabel()} → ${profileOption(pr)}${pr.availableForTarget() ? '' : ' (currently unavailable)'}" }
-                } else paragraph 'No button assignments configured.'
-                Map groups = mapped.groupBy { "${it.selectionButton()}:${it.selectionGesture()}" }
-                groups.findAll { key, vals -> vals.size() > 1 }.each { key, vals -> paragraph "Warning: duplicate gesture mapping ${key}: ${vals.collect { it.profileName() }.join(', ')}. Lowest compatible profile ID wins." }
-                if (idleAction(rid) == 'lock' && !mapped && !profileSetSlots(rid)) paragraph 'Warning: no button gesture selects a function. Use Select Function on a virtual profile or raw device, or configure a button assignment.'
+        section('Your Tap Dials') {
+            if (!state.ready) paragraph 'Authorize and discover, then select Done. Reopen the controller to configure your dials.'
+            else if (!(state.dials ?: [:])) paragraph 'No dials discovered. Open Bridge settings to refresh discovery.'
+            else (state.dials ?: [:]).each { rid, entry ->
+                href(name:"dial_${rid}",page:'dialPage',params:[rid:rid.toString()],title:entry.name.toString(),
+                    description:"${profilesFor(rid.toString()).size()} enabled profiles · ${targetSlots(rid.toString()).size()} device sets · ${profileSetSlots(rid.toString()).size()} button layouts",state:'complete')
             }
         }
-        section('Diagnostics') {
-            paragraph 'Each discovered dial gets a raw input device. Use the raw input device in Rule Machine or Button Controller for four physical buttons (pushed, held, released, doubleTapped). Raw rotation attributes are suppressed while locked or waiting for a function. Keep debug logging off except during testing.'
-            label title: 'Name this bridge instance', required: false
+        section('App name') { label title:'Name this bridge instance',required:false }
+    }
+}
+void bridgeInputs() {
+    paragraph 'Pair your Tap Dial with Hue first. HTDC uses its own authorization, independently of CoCoHue.'
+    input 'bridgeHost','text',title:'Hue Bridge IPv4 address',required:true,submitOnChange:true
+    input 'authorize','button',title:'Authorize (press physical Hue link button first)'
+    paragraph(state.notice ?: 'Not yet authorized.')
+    if (state.key && state.authorizedHost == settings.bridgeHost?.trim()) {
+        input 'discover','button',title:'Discover / refresh rotary devices'
+        paragraph "Discovered rotary devices: ${(state.dials ?: [:]).size()}"
+        input 'enabled','bool',title:'Enable event listener',defaultValue:true,submitOnChange:true
+        input 'debugLogging','bool',title:'Log incoming rotary and button reports',defaultValue:false,submitOnChange:true
+        paragraph "Event stream: ${bridgeDevice()?.currentValue('connectionStatus') ?: 'Save this app to start'}"
+        input 'reconnect','button',title:'Reconnect event stream'
+    }
+}
+def bridgePage() {
+    dynamicPage(name:'bridgePage',title:'Bridge settings',nextPage:'mainPage') {
+        section('Connection') { bridgeInputs() }
+        section { href(name:'bridgeBack',page:'mainPage',title:'Back to controller') }
+    }
+}
+String uiRid(params) {
+    String rid=params?.rid?.toString()
+    (state.dials ?: [:]).containsKey(rid) ? rid : null
+}
+String dialName(String rid) { (state.dials ?: [:])[rid]?.name?.toString() ?: 'Tap Dial' }
+void backToDial(String rid) {
+    href(name:'backDial',page:'dialPage',params:[rid:rid],title:"Back to ${dialName(rid)}")
+    href(name:'backController',page:'mainPage',title:'Back to controller / Done')
+}
+def invalidEditor(String pageName) {
+    dynamicPage(name:pageName,title:'Configuration not available',nextPage:'mainPage') {
+        section { paragraph 'This dial or set is no longer available. Return to the controller.'; href(name:'back',page:'mainPage',title:'Back to controller') }
+    }
+}
+String htmlText(value) {
+    (value == null ? '' : value.toString()).replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace('"','&quot;').replace("'","&#39;")
+}
+String gestureTitle(String gesture) { gestureOptions()[gesture] ?: gesture }
+String gestureSummary(Integer button,String gesture) { button>0 ? "Button ${button} · ${gestureTitle(gesture)}".toString() : 'No button shortcut' }
+String tableHtml(List headers,List rows) {
+    String style='border-collapse:collapse;width:100%;font-size:0.93em;table-layout:fixed'
+    String cell='padding:8px 5px;border:1px solid #929ba2;vertical-align:top;overflow-wrap:anywhere'
+    String head=headers.collect { "<th style='${cell};background:#234457;color:#fff;text-align:left'>${htmlText(it)}</th>" }.join('')
+    String content=rows.collect { row ->
+        '<tr>'+row.collect { value -> "<td style='${cell}'>${htmlText(value).replace('\n','<br>')}</td>" }.join('')+'</tr>'
+    }.join('')
+    "<table style='${style}'><thead><tr>${head}</tr></thead><tbody>${content}</tbody></table>"
+}
+String setLabel(String rid,String kind,String slot) { kind=='target' ? targetLabel(rid,slot) : profileSetLabel(rid,slot) }
+String profileNameFor(String rid,String id) {
+    def pr=allProfilesFor(rid).find { it.id.toString()==id }
+    pr ? (pr.profileName().toString()+(pr.profileEnabled()?'':' (not enabled)')) : "Unavailable profile #${id}".toString()
+}
+void dialWorkspace(String rid) {
+    section('1. Define the controls') {
+        href(name:'functions',page:'functionsPage',params:[rid:rid],title:'Function profiles',description:"${profilesFor(rid).size()} enabled · what turning the dial does")
+        href(name:'deviceSets',page:'deviceSetsPage',params:[rid:rid],title:'Dial-controlled device sets (optional)',description:"${targetSlots(rid).size()} sets · select the devices controlled by dynamic device profiles")
+    }
+    section('2. Assign the buttons') {
+        href(name:'layouts',page:'profileSetsPage',params:[rid:rid],title:'Button layouts',description:"Main layout and ${profileSetSlots(rid).size()} additional presets · assign functions, device selection and layout changes here")
+        href(name:'buttonMap',page:'buttonMapPage',params:[rid:rid],title:'Review button actions',description:'See what each interaction will do in the selected layout')
+    }
+    section('3. Optional settings') {
+        href(name:'behavior',page:'dialBehaviorPage',params:[rid:rid],title:'Dial behavior and defaults',description:'Inactivity, default selections and double-tap timing')
+    }
+}
+def dialPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('dialPage')
+    dynamicPage(name:'dialPage',title:dialName(rid),nextPage:'mainPage') {
+        section('Current selection') {
+            paragraph tableHtml(['Selected device set','Button layout','Dial function'],[[
+                targetOptions(rid)[selectedTarget(rid)] ?: 'None',
+                profileSetLabel(rid,selectedProfileSet(rid)),
+                rawDevice(rid)?.currentValue('activeFunction') ?: 'None'
+            ]])
+        }
+        if (!allProfilesFor(rid) && !targetSlots(rid) && !profileSetSlots(rid)) {
+            setupGuideContent(rid)
+        } else {
+            section('Start here') {
+                href(name:'setupGuide',page:'setupPage',params:[rid:rid],title:'Setup guide or advanced setup',description:'Choose guided steps or open the complete configuration. You can mix and match all features at any time.')
+            }
+            dialWorkspace(rid)
+        }
+        section { href(name:'controller',page:'mainPage',title:'Back to controller / Done') }
+    }
+}
+String profileKindLabel(String kind) {
+    [fixed:'Fixed device profile',dynamic:'Dynamic device profile',virtual:'Virtual profile'][kind] ?: 'Function profile'
+}
+List allProfilesFor(String rid) { (childApps ?: []).findAll { it.getDialId()==rid }.sort { it.id as Long } }
+def functionsPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('functionsPage')
+    dynamicPage(name:'functionsPage',title:"${dialName(rid)} · Function profiles",nextPage:'mainPage') {
+        section('Create function profiles') {
+            paragraph 'A function profile is a combination of a function and its settings. You can create several Dimmer profiles, for example, with different sensitivity, range, acceleration or devices.'
+            paragraph 'Choose the kind of profile below. You assign buttons separately after creating profiles.'
+            if (state.profileNotice) paragraph state.profileNotice
+        }
+        [
+            fixed:'Always controls its own assigned device or group, regardless of the selected device set. Example: bedroom lamp dimmer.',
+            dynamic:'Controls compatible devices in the currently selected dial-controlled device set. Selecting a different set changes the devices for dynamic device profiles, not fixed device profiles.',
+            virtual:'Reports values and events through a virtual device for Rule Machine and other automations. Does not directly control physical devices.'
+        ].each { kind, explanation ->
+            section(profileKindLabel(kind)) {
+                paragraph explanation
+                List group=allProfilesFor(rid).findAll { it.profileKind()==kind }
+                group.each { pr ->
+                    href(name:"editProfile_${pr.id}",url:"/installedapp/configure/${pr.id}/mainPage",title:pr.profileName(),
+                         description:"${pr.functionTypeLabel()} · ${pr.profileStateLabel()}",state:pr.profileEnabled()?'complete':null)
+                }
+                input "newFunction_${kind}_${rid}",'button',title:"Add ${profileKindLabel(kind).toLowerCase()}",submitOnChange:true
+            }
+        }
+        section('Duplicate a profile') {
+            Map copies=[:]
+            allProfilesFor(rid).findAll { it.canDuplicate() }.each { pr -> copies[pr.id.toString()]=profileOption(pr) }
+            if (copies) {
+                input "duplicateSource_${rid}",'enum',title:'Profile to copy',options:copies,required:false,submitOnChange:true
+                if (copies.containsKey(settings["duplicateSource_${rid}"]?.toString())) input "duplicateFunction_${rid}",'button',title:'Duplicate selected profile'
+            } else paragraph 'Create a configured profile first.'
+            if (state.copyNotice) paragraph state.copyNotice
+        }
+        List unassigned=(childApps ?: []).findAll { !it.getDialId() }
+        if (unassigned && rid==(state.dials ?: [:]).keySet().find { true }?.toString()) section('Unassigned drafts (from earlier versions)') {
+            paragraph 'Open a draft and assign it to a dial, or remove it if it is no longer needed.'
+            unassigned.each { pr -> href(name:"draft_${pr.id}",url:"/installedapp/configure/${pr.id}/mainPage",title:pr.profileName(),description:'Not assigned to a dial') }
+        }
+        section { href(name:'assign',page:'profileSetsPage',params:[rid:rid],title:'Assign buttons in Button layouts'); backToDial(rid) }
+    }
+}
+void addFunctionProfile(String rid,String kind) {
+    if (!(state.dials ?: [:]).containsKey(rid) || !(kind in ['fixed','dynamic','virtual'])) return
+    def child=null
+    try {
+        String base="New ${profileKindLabel(kind).toLowerCase()}".toString()
+        String name=base
+        List names=allProfilesFor(rid).collect { it.profileName().toLowerCase() }
+        int n=2
+        while (names.contains(name.toLowerCase())) { name="${base} ${n}".toString(); n++ }
+        child=addChildApp('imdrewsf','Hue Tap Dial Function',name)
+        if (!child) throw new IllegalStateException('Hub did not return a new child app')
+        child.prepareNewProfile(rid,kind,name)
+        state.profileNotice="Created ${name}. Open it in the ${profileKindLabel(kind)} list, choose its function and settings, then select Done."
+    } catch (Exception ex) {
+        state.profileNotice='Could not prepare the profile. '+(child?'An incomplete draft may exist. Open or remove it before retrying. ':'')+(ex.message ?: '')
+        log.warn "HTDC profile creation failed: ${ex.message}"
+    }
+}
+
+void setupGuideContent(String rid) {
+    String key="setupStyle_${rid}"
+    String style=settings[key]?.toString() ?: 'fixed'
+    section('Choose a starting point') {
+        input key,'enum',title:'How would you like to start?',options:[
+            fixed:'Control specific devices or trigger automations',
+            dynamic:'Reuse the same functions across different devices or rooms',
+            sets:'Change button layouts when switching devices',
+            advanced:'Advanced setup (show all configuration)'
+        ],defaultValue:'fixed',required:true,submitOnChange:true
+        paragraph 'Your choice only changes this guide. It does not configure the dial, limit its features or lock you into a setup type. You can mix fixed device, dynamic device and virtual profiles, device sets and button layouts on the same dial at any time.'
+    }
+    if (style=='advanced') dialWorkspace(rid)
+    else section('Follow these steps') {
+        int step=1
+        href(name:'stepFunctions',page:'functionsPage',params:[rid:rid],title:"${step++}. Create function profiles",description:style=='fixed'?'Create fixed device profiles for specific devices, or virtual profiles for automations.':'Create dynamic device profiles to reuse across device sets. Add fixed device or virtual profiles wherever useful.')
+        if (style in ['dynamic','sets']) {
+            href(name:'stepDevices',page:'deviceSetsPage',params:[rid:rid],title:"${step++}. Create dial-controlled device sets",description:'Each set is a selectable device or group of devices for all dynamic device profiles. Fixed device profiles retain their own devices.')
+        }
+        if (style=='sets') {
+            href(name:'stepSets',page:'profileSetsPage',params:[rid:rid],title:"${step++}. Create button layouts",description:'Create named presets for lighting, music or other uses. Assign functions, device changes and layout changes to button interactions.')
+            href(name:'stepLinks',page:'deviceSetsPage',params:[rid:rid],title:"${step++}. Optionally link a dial-controlled device set to a layout",description:'Edit each device set to choose the button layout to load when that set is selected.')
+            href(name:'stepMain',page:'profileSetPage',params:[rid:rid,slot:'__global__'],title:"${step++}. Assign navigation in the Main layout",description:'Choose actions for selecting devices and layouts. Other layouts can reuse these actions or replace them.')
+        } else {
+            href(name:'stepMain',page:'profileSetPage',params:[rid:rid,slot:'__global__'],title:"${step++}. Assign buttons in the Main layout",description:style=='fixed'?'Choose which function each button interaction selects.':'Assign some interactions to select a device set and others to select dynamic or fixed device profiles.')
+        }
+        href(name:'stepBehavior',page:'dialBehaviorPage',params:[rid:rid],title:"${step++}. Defaults and inactivity (optional)",description:'Choose initial selections and what happens after inactivity.')
+        href(name:'stepReview',page:'buttonMapPage',params:[rid:rid],title:"${step++}. Review button actions",description:'Preview each layout to confirm what each button interaction does.')
+        paragraph 'Return to the controller main page and select Done to apply the configuration. Then test the dial.'
+    }
+}
+def setupPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('setupPage')
+    dynamicPage(name:'setupPage',title:"${dialName(rid)} · Setup guide",nextPage:'mainPage') {
+        setupGuideContent(rid)
+        section { backToDial(rid) }
+    }
+}
+String standardKey(String rid,String interaction,Integer button) { "standardCell_${rid}_${interaction}_${button}".toString() }
+List standardProfileIds(String rid,String interaction,Integer button) {
+    def saved=settings[standardKey(rid,interaction,button)]
+    // Explicit '0' means no standard function. A missing setting retains the
+    // old per-profile assignment, even for a paused profile.
+    List ids=saved instanceof Collection ? saved.collect { it.toString() } : (saved ? [saved.toString()] : [])
+    if (ids) return ids.findAll { it!='0' }.unique()
+    allProfilesFor(rid).findAll { it.selectionButton()==button && it.selectionGesture()==interaction }.collect { it.id.toString() }
+}
+String standardCellText(String rid,String interaction,Integer button) {
+    List ids=standardProfileIds(rid,interaction,button)
+    ids ? ids.collect { profileNameFor(rid,it) }.join(' / ') : 'No function'
+}
+
+def deviceSetsPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('deviceSetsPage')
+    dynamicPage(name:'deviceSetsPage',title:"${dialName(rid)} · Dial-controlled device sets",nextPage:'mainPage') {
+        section('Dial-controlled device sets') {
+            paragraph 'A dial-controlled device set is one device or group of devices that dynamic device profiles can control. When a dynamic device profile is active, turning the dial controls compatible devices in the currently selected set. Fixed device profiles always control their own devices. Define devices here, then choose how to select them in Button layouts.'
+            targetSlots(rid).each { slot ->
+                List devices=slotDevices(rid,slot)
+                String linked=targetProfileSet(rid,slot)
+                href(name:"target_${slot}",page:'deviceSetPage',params:[rid:rid,slot:slot],title:targetLabel(rid,slot),
+                    description:"${devices.size()} devices · ${linked ? 'Loads '+profileSetLabel(rid,linked) : 'Keeps current layout'}",state:devices ? 'complete' : null)
+            }
+            if (targetSlots(rid).size()<16) input "addTarget_${rid}",'button',title:'Add device set',submitOnChange:true
+            else paragraph '16 device sets are configured.'
+            if (state.configNotice) paragraph state.configNotice
+        }
+        section { backToDial(rid) }
+    }
+}
+def deviceSetPage(params=null) {
+    String rid=uiRid(params); String slot=params?.slot?.toString()
+    if (!rid || !targetSlots(rid).contains(slot)) return invalidEditor('deviceSetPage')
+    String k="${rid}_${slot}"
+    dynamicPage(name:'deviceSetPage',title:"${dialName(rid)} · ${targetLabel(rid,slot)}",nextPage:'mainPage') {
+        section('Devices') {
+            input "targetName_${k}",'text',title:'Device set name',required:false,submitOnChange:true
+            input targetSettingKey(rid,slot),'capability.*',title:'Devices controlled by dynamic device profiles',multiple:true,required:false,submitOnChange:true,showFilter:true
+            List devices=slotDevices(rid,slot)
+            if (devices) {
+                Map refs=['__auto__':'Automatic (first compatible device)']
+                devices.each { t -> refs[t.id.toString()]=t.displayName }
+                input targetReferenceSettingKey(rid,slot),'enum',title:'Synchronization reference',options:refs,defaultValue:'__auto__',required:false,submitOnChange:true
+                paragraph 'Dynamic device profiles use this reference when synchronization is enabled and the device supports the function.'
+            } else paragraph 'Choose at least one device before this set can be selected.'
+        }
+section('Optional: load a button layout when selecting these devices') {
+            paragraph 'Normally selecting a device set changes only the devices controlled by dynamic device profiles. You can also load a button layout preset so selecting these devices changes the button assignments.'
+            targetLinkInput(rid,slot)
+        }
+        section {
+            href(name:'backTargets',page:'deviceSetsPage',params:[rid:rid],title:'Back to dial-controlled device sets')
+            href(name:'assignTarget',page:'profileSetsPage',params:[rid:rid],title:'Assign device selection in Button layouts')
+            href(name:'removeTarget',page:'removeSetPage',params:[rid:rid,slot:slot,kind:'target'],title:'Remove this device set')
+            backToDial(rid)
+        }
+    }
+}
+void targetLinkInput(String rid,String slot) {
+    Map choices=['__keep__':'Keep current button layout']+profileSetOptions(rid)
+    String key="targetProfileSet_${rid}_${slot}"
+    String saved=settings[key]?.toString()
+    if (saved && !choices.containsKey(saved)) choices[saved]="Unavailable layout #${saved} (keeps current)"
+    input key,'enum',title:'When this device set is selected, load',options:choices,defaultValue:'__keep__',required:false,submitOnChange:true
+}
+def profileSetsPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('profileSetsPage')
+    dynamicPage(name:'profileSetsPage',title:"${dialName(rid)} · Button layouts",nextPage:'mainPage') {
+        section('Main button layout') {
+            paragraph 'Start here. A button layout is a preset of actions for the four buttons. Each interaction can select a dial function, select a group of devices, switch layouts, or do nothing. All layouts use the same function profiles.'
+            href(name:'mainLayout',page:'profileSetPage',params:[rid:rid,slot:'__global__'],title:'Main button layout',description:'Normal starting layout. Assign your usual actions here.')
+        }
+        section('Additional layout presets (optional)') {
+            paragraph 'Use presets to change the button actions when switching between lighting, speakers, blinds or other uses. A preset can keep or replace individual actions from the Main layout. You do not need additional layouts just to switch devices.'
+            profileSetSlots(rid).each { slot ->
+                String target=layoutTarget(rid,slot)
+                String requested=settings["layoutTarget_${rid}_${slot}"]?.toString()
+                String detail=target ? "Selects ${targetLabel(rid,target)} when loaded directly".toString() : ((requested && requested!='__keep__') ? 'Assigned device set unavailable' : 'Keeps current devices when loaded directly')
+                href(name:"set_${slot}",page:'profileSetPage',params:[rid:rid,slot:slot],title:profileSetLabel(rid,slot),
+                    description:detail)
+            }
+            if (profileSetSlots(rid).size()<16) input "addProfile_${rid}",'button',title:'Add button layout',submitOnChange:true
+            else paragraph '16 additional layouts are configured.'
+            if (state.configNotice) paragraph state.configNotice
+        }
+        section { backToDial(rid) }
+    }
+}
+String matrixKey(String rid,String slot,String gesture,Integer button) { "profileSetCell_${rid}_${slot}_${gesture}_${button}".toString() }
+String unassignedSetAction(String rid,String slot) {
+    if (slot=='__global__' || !profileSetSlots(rid).contains(slot)) return '0'
+    List fresh=state.newIsolatedProfileSets ?: []
+    fresh.contains("${rid}:${slot}".toString()) ? '__none__' : '0'
+}
+String configuredCellChoice(String rid,String slot,String gesture,Integer button) {
+    String explicit=settings[matrixKey(rid,slot,gesture,button)]?.toString()
+    if (explicit) return explicit
+    profileSetMappings(rid,slot).find { it.gesture==gesture && it.button==button }?.profile ?: unassignedSetAction(rid,slot)
+}
+String cellProfile(String rid,String slot,String gesture,Integer button) {
+    if (slot=='__global__' || !profileSetSlots(rid).contains(slot)) return '0'
+    configuredCellChoice(rid,slot,gesture,button)
+}
+List uiGestures() { ['push','held','double','initial','released'] }
+// A new action belongs to the layout that is active BEFORE the interaction.
+// Untouched legacy cells retain their old behavior; an explicit action replaces
+// the old device shortcut, layout shortcut and function mapping for that cell.
+String layoutActionKey(String rid,String slot,String interaction,Integer button) {
+    "layoutAction_${rid}_${slot}_${interaction}_${button}".toString()
+}
+String layoutCompatibleKey(String rid,String slot,String interaction,Integer button) {
+    "layoutCompatible_${rid}_${slot}_${interaction}_${button}".toString()
+}
+List layoutCompatibleIds(String rid,String slot,String interaction,Integer button) {
+    def value=settings[layoutCompatibleKey(rid,slot,interaction,button)]
+    (value instanceof Collection ? value : (value ? [value] : [])).collect { it.toString() }.unique()
+}
+boolean validLayout(String rid,String slot) { slot=='__global__' || profileSetSlots(rid).contains(slot) }
+boolean newLayout(String rid,String slot) { (state.buttonLayoutPresets ?: []).contains("${rid}:${slot}".toString()) }
+String layoutAction(String rid,String slot,String interaction,Integer button) {
+    String saved=settings[layoutActionKey(rid,slot,interaction,button)]?.toString()
+    if (saved) return saved
+    if (newLayout(rid,slot)) return '__main__'
+    if (slot=='__global__') return legacyButtonCell(rid,slot,interaction,button)!='—' ? '__legacy__' : '__none__'
+    '__legacy__'
+}
+String layoutTarget(String rid,String slot) {
+    if (slot=='__global__' || !validLayout(rid,slot)) return null
+    String target=settings["layoutTarget_${rid}_${slot}"]?.toString()
+    targetOptions(rid).containsKey(target) ? target : null
+}
+Map layoutActionOptions(String rid,String slot,String interaction,Integer button) {
+    Map choices=['__none__':'No action']
+    if (slot!='__global__') choices['__main__']='Use Main layout action'
+    choices['__legacy__']='Keep previous assignment (existing setup)'
+    profilesFor(rid).each { pr -> choices["function:${pr.id}".toString()]="Function: ${profileOption(pr)}".toString() }
+    if (profilesFor(rid).size()>1 || layoutAction(rid,slot,interaction,button)=='__compatible__') choices['__compatible__']='Function: first compatible from a list'
+    targetOptions(rid).each { id,name -> choices["device:${id}".toString()]="Select devices: ${name}".toString() }
+    profileSetOptions(rid).each { id,name -> choices["layout:${id}".toString()]="Load layout: ${name}".toString() }
+    choices
+}
+String layoutActionText(String rid,String slot,String interaction,Integer button,boolean inherited=false) {
+    String choice=layoutAction(rid,slot,interaction,button)
+    if (choice=='__main__') {
+        if (slot=='__global__' || inherited) return 'Invalid Main layout inheritance'
+        return "Main: ${layoutActionText(rid,'__global__',interaction,button,true)}".toString()
+    }
+    if (choice=='__legacy__') {
+        String old=legacyButtonCell(rid,slot,interaction,button)
+        return old=='—' ? 'Previous: no action' : "Previous: ${old}".toString()
+    }
+    if (choice=='__none__') return 'No action'
+    if (choice=='__compatible__') {
+        List ids=layoutCompatibleIds(rid,slot,interaction,button)
+        return ids ? "First compatible: ${ids.collect { profileNameFor(rid,it) }.join(' / ')}".toString() : 'No compatible functions selected'
+    }
+    if (choice.startsWith('function:')) return "Function: ${profileNameFor(rid,choice.substring(9))}".toString()
+    if (choice.startsWith('device:')) {
+        String target=choice.substring(7)
+        if (!targetOptions(rid).containsKey(target)) return 'Unavailable device set'
+        String linked=targetProfileSet(rid,target)
+        return "Devices: ${targetLabel(rid,target)}"+(linked?" → ${profileSetLabel(rid,linked)}":'')
+    }
+    if (choice.startsWith('layout:')) {
+        String dest=choice.substring(7)
+        if (!validLayout(rid,dest)) return 'Unavailable layout'
+        String target=layoutTarget(rid,dest)
+        String requested=settings["layoutTarget_${rid}_${dest}"]?.toString()
+        if (dest!='__global__' && requested && requested!='__keep__' && !target) return "Layout: ${profileSetLabel(rid,dest)} (device set unavailable; no action)".toString()
+        return "Layout: ${profileSetLabel(rid,dest)}"+(target?" + devices: ${targetLabel(rid,target)}":'')
+    }
+    'Unavailable action'
+}
+String setMatrix(String rid,String slot) {
+    tableHtml(['Interaction','Button 1','Button 2','Button 3','Button 4'],uiGestures().collect { g ->
+        [gestureTitle(g)]+(1..4).collect { n -> layoutActionText(rid,slot,g,n) }
+    })
+}
+def profileSetPage(params=null) {
+    String rid=uiRid(params); String slot=params?.slot?.toString()
+    if (!rid || !validLayout(rid,slot)) return invalidEditor('profileSetPage')
+    String k="${rid}_${slot}"
+    boolean main=slot=='__global__'
+    dynamicPage(name:'profileSetPage',title:"${dialName(rid)} · ${profileSetLabel(rid,slot)}",nextPage:'mainPage') {
+        if (!main) section('Layout name') { input "profileSetName_${k}",'text',title:'Button layout name',required:false,submitOnChange:true }
+        section('Button actions') {
+            paragraph(main ? 'Assign the four buttons here. Additional layouts can reuse or replace any Main layout action.' : 'This preset defines the actions while it is active. New presets initially use Main layout actions, so navigation still works. Replace any action, or select No action.')
+            paragraph setMatrix(rid,slot)
+            paragraph 'Each new assignment runs one action from the layout that was active when the interaction was received. Selecting a device set can also load its linked layout. Loading a layout can also select its assigned devices. The newly loaded layout does not process the same interaction a second time.'
+            if (uiGestures().any { g -> (1..4).any { n -> layoutAction(rid,slot,g,n)=='__legacy__' } }) paragraph 'Previous assignments are retained on upgrade. Replace each Previous action with a new action to remove its old shortcut and mapping behavior in this layout.'
+            uiGestures().each { interaction ->
+                href(name:"edit_${interaction}",page:'mappingPage',params:[rid:rid,slot:slot,gesture:interaction],title:"Edit ${gestureTitle(interaction)}",description:'Choose the action for each of the four buttons')
+            }
+        }
+        if (!main) {
+            section('Optional: select devices when loading this layout') {
+                Map choices=['__keep__':'Keep current device set']+targetOptions(rid)
+                String saved=settings["layoutTarget_${k}"]?.toString()
+                if (saved && !choices.containsKey(saved)) choices[saved]='Unavailable device set (blocks direct layout selection)'
+                input "layoutTarget_${k}",'enum',title:'When loaded directly, select',options:choices,defaultValue:'__keep__',required:false,submitOnChange:true
+                paragraph 'A button action or Rule Machine command that loads this layout can also select the device set above. When a device set loads this layout through its own link, that selected device set takes priority. A link will never create a loop.'
+            }
+            section('Function after loading this layout') {
+                Map defaults=['__auto__':'Automatic (preferred or first compatible mapped profile)','__none__':'None (wait for function selection)']
+                profileSetMemberIds(rid,slot).each { id -> defaults[id]=profileNameFor(rid,id) }
+                String saved=settings["profileSetDefault_${k}"]?.toString()
+                if (saved && !defaults.containsKey(saved)) defaults[saved]="Unavailable or unmapped profile #${saved}"
+                input "profileSetActivation_${k}",'enum',title:'When this layout becomes active',options:[retain:'Keep current mapped function if compatible, otherwise select default',default:'Select default function',wait:'Disable rotation until a function is selected'],defaultValue:'retain',required:true,submitOnChange:true
+                if (settings["profileSetActivation_${k}"]!='wait') input "profileSetDefault_${k}",'enum',title:'Default function',options:defaults,defaultValue:'__auto__',required:true,submitOnChange:true
+            }
+        }
+        section {
+            href(name:'backSets',page:'profileSetsPage',params:[rid:rid],title:'Back to Button layouts')
+            if (!main) href(name:'removeProfileSet',page:'removeSetPage',params:[rid:rid,slot:slot,kind:'profile'],title:'Remove this button layout')
+            backToDial(rid)
+        }
+    }
+}
+// Describe the configuration without modifying the dial. Each event is
+// resolved in the layout active at that point in the physical button sequence.
+Map actionPreview(String rid,String slot,String interaction,Integer button) {
+    String source=slot
+    String action=layoutAction(rid,source,interaction,button)
+    if (action=='__main__' && source!='__global__') {
+        source='__global__'; action=layoutAction(rid,source,interaction,button)
+    }
+    String next=slot
+    boolean assigned=false
+    if (action=='__legacy__') {
+        String legacy=legacyButtonCell(rid,source,interaction,button)
+        assigned=legacy!='—'
+        List targets=targetSlots(rid).findAll { targetButton(rid,it)==button && targetGesture(rid,it)==interaction && slotDevices(rid,it) }
+        List sets=profileSetSlots(rid).findAll { profileSetButton(rid,it)==button && profileSetGesture(rid,it)==interaction }
+        String linked=targets ? targetProfileSet(rid,targets[0].toString()) : null
+        next=sets ? sets[0].toString() : (linked ?: slot)
+    } else if (action.startsWith('device:')) {
+        String target=action.substring(7)
+        assigned=targetOptions(rid).containsKey(target)
+        if (assigned) next=targetProfileSet(rid,target) ?: slot
+    } else if (action.startsWith('layout:')) {
+        String dest=action.substring(7)
+        String requested=settings["layoutTarget_${rid}_${dest}"]?.toString()
+        assigned=validLayout(rid,dest) && (dest=='__global__' || !requested || requested=='__keep__' || layoutTarget(rid,dest)!=null)
+        if (assigned) next=dest
+    } else if (action.startsWith('function:')) {
+        assigned=profilesFor(rid).any { it.id.toString()==action.substring(9) }
+    } else if (action=='__compatible__') {
+        assigned=profilesFor(rid).any { layoutCompatibleIds(rid,source,interaction,button).contains(it.id.toString()) }
+    }
+    [assigned:assigned,next:next,action:action,text:layoutActionText(rid,slot,interaction,button)]
+}
+String mappingStatus(String rid,String slot,String interaction,Integer button) {
+    String choice=layoutAction(rid,slot,interaction,button)
+    Map preview=actionPreview(rid,slot,interaction,button)
+    String prefix=choice=='__main__'?'Inherited from Main':choice=='__legacy__'?'Previous assignment':choice=='__none__'?'Explicitly unassigned':'Assigned in this layout'
+    if (!preview.assigned) prefix=choice=='__none__'?'No action':choice=='__main__'?'Inherited (no available action)':choice=='__legacy__'?'Previous (no available action)':'Unavailable action'
+    String msg="${prefix}: ${preview.text}".toString()
+    if (preview.next!=slot) {
+        Map dest=actionPreview(rid,preview.next.toString(),interaction,button)
+        msg+="\nLoads ${profileSetLabel(rid,preview.next.toString())}."
+        if (preview.action!='__legacy__') msg+=' The destination mapping is not run for this interaction.'
+        if (choice!='__legacy__' && preview.action!='__legacy__' && dest.assigned) msg+=" Next time in that layout: ${dest.text} (not a conflict)."
+        if (preview.action=='__legacy__') msg+=' Previous assignments may also select the destination function during the original interaction.'
+    }
+    msg
+}
+List timingWarnings(String rid,String slot,Integer button) {
+    Map sequences=['Single push':['initial','released','push'],'Hold':['initial','held','released'],'Double tap':['initial','released','initial','released','double']]
+    List warnings=[]
+    sequences.each { label,events ->
+        String current=slot
+        List actions=[]
+        events.each { interaction ->
+            Map a=actionPreview(rid,current,interaction,button)
+            if (a.assigned) actions << "${gestureTitle(interaction)} in ${profileSetLabel(rid,current)}: ${a.text}".toString()
+            current=a.next.toString()
+        }
+        if (actions.size()>1) warnings << "${label}: ${actions.join(' → ')}".toString()
+    }
+    warnings
+}
+String assignmentReview(String rid,String slot,Integer button) {
+    List warnings=timingWarnings(rid,slot,button)
+    warnings ? 'Possible timing overlap (separate events from one physical interaction):\n'+warnings.join('\n') : 'No overlapping configured actions found in the usual press, hold and double-tap sequences.'
+}
+def mappingPage(params=null) {
+    String rid=uiRid(params); String slot=params?.slot?.toString(); String interaction=params?.gesture?.toString()
+    if (!rid || !validLayout(rid,slot) || !uiGestures().contains(interaction)) return invalidEditor('mappingPage')
+    dynamicPage(name:'mappingPage',title:"${profileSetLabel(rid,slot)} · ${gestureTitle(interaction)}",nextPage:'mainPage') {
+        (1..4).each { n ->
+            section("Button ${n}") {
+                String effective=layoutAction(rid,slot,interaction,n)
+                Map choices=layoutActionOptions(rid,slot,interaction,n)
+                if (!choices.containsKey(effective)) choices[effective]='Unavailable saved action (no action)'
+                if (effective!='__legacy__' && legacyButtonCell(rid,slot,interaction,n)=='—') choices.remove('__legacy__')
+                paragraph mappingStatus(rid,slot,interaction,n)
+                List elsewhere=profileSetOptions(rid).keySet().findAll { other -> other!=slot && actionPreview(rid,other.toString(),interaction,n).assigned }.collect { other -> "${profileSetLabel(rid,other.toString())}: ${layoutActionText(rid,other.toString(),interaction,n)}".toString() }
+                if (elsewhere) paragraph 'Also assigned in other layouts (not conflicts): '+elsewhere.join(' | ')
+                input layoutActionKey(rid,slot,interaction,n),'enum',title:'Action (replaces the assignment above)',options:choices,defaultValue:effective,required:true,submitOnChange:true
+                paragraph assignmentReview(rid,slot,n)
+                if (effective=='__compatible__') {
+                    Map profiles=profilesFor(rid).collectEntries { pr -> [(pr.id.toString()):profileOption(pr)] }
+                    layoutCompatibleIds(rid,slot,interaction,n).each { id -> if (!profiles.containsKey(id)) profiles[id]=profileNameFor(rid,id) }
+                    input layoutCompatibleKey(rid,slot,interaction,n),'enum',title:'Functions to consider (first compatible by profile ID)',options:profiles,multiple:true,required:false,submitOnChange:true
+                }
+            }
+        }
+        section {
+            paragraph 'The timing check follows layout changes between separate events. It is a preview of configured actions, not a device compatibility or Rule Machine check. Single push, hold and double tap are normally distinct. Immediate press and release can overlap them.'
+            paragraph 'No action leaves the current dial function and device selection unchanged. All physical button events are still available to Hubitat automations. Immediate press and release can also occur during holds and double taps; use those interactions carefully.'
+            href(name:'backSet',page:'profileSetPage',params:[rid:rid,slot:slot],title:"Back to ${profileSetLabel(rid,slot)}")
+            backToDial(rid)
+        }
+    }
+}
+// Describe the old execution chain for unconverted cells only.
+String legacyButtonCell(String rid,String preview,String gesture,Integer button) {
+    List lines=[]
+    List targets=targetSlots(rid).findAll { targetButton(rid,it)==button && targetGesture(rid,it)==gesture && slotDevices(rid,it) }
+    List sets=profileSetSlots(rid).findAll { profileSetButton(rid,it)==button && profileSetGesture(rid,it)==gesture }
+    String target=targets ? targets[0] : null
+    String linked=target ? targetProfileSet(rid,target) : null
+    String effective=sets ? sets[0] : (linked ?: preview)
+    if (target) lines << "Devices: ${targetLabel(rid,target)}"
+    if (sets || linked) lines << "Layout: ${profileSetLabel(rid,effective)}"
+    if (targets.size()>1) lines << 'Duplicate device-set interaction (first wins)'
+    if (sets.size()>1) lines << 'Duplicate layout shortcut (first wins)'
+    String id=cellProfile(rid,effective,gesture,button)
+    if (id=='__none__') {
+        if (lines) lines << 'No function selection'
+    } else if (id!='0') lines << "Function: ${profileNameFor(rid,id)}"
+    else {
+        List ids=standardProfileIds(rid,gesture,button)
+        if (ids) lines << "Function: ${ids.collect { profileNameFor(rid,it) }.join(' / ')}"
+    }
+    lines ? lines.join('\n') : '—'
+}
+String buttonCell(String rid,String preview,String interaction,Integer button) { layoutActionText(rid,preview,interaction,button) }
+def buttonMapPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('buttonMapPage')
+    dynamicPage(name:'buttonMapPage',title:"${dialName(rid)} · Review button actions",nextPage:'mainPage') {
+        section('Preview a button layout') {
+            Map choices=['__active__':'Current button layout']+profileSetOptions(rid)
+            String key="uiPreviewSet_${rid}"
+            input key,'enum',title:'Preview (does not change the dial)',options:choices,defaultValue:'__active__',required:false,submitOnChange:true
+            String saved=settings[key]?.toString()
+            String preview=profileSetOptions(rid).containsKey(saved) ? saved : selectedProfileSet(rid)
+            paragraph "Starting layout: ${profileSetLabel(rid,preview)}. Each new cell runs once. Arrows indicate a linked layout or device selection; they do not trigger another button action."
+            paragraph setMatrix(rid,preview)
+            (1..4).each { n -> List warnings=timingWarnings(rid,preview,n); if (warnings) paragraph "Button ${n}: ${assignmentReview(rid,preview,n)}" }
+            paragraph 'Previous assignments still follow the old order: select devices, load layout, then select a function in the resulting layout. The Main prefix identifies actions inherited from the Main layout. No action blocks HTDC selection for that interaction, not physical button events.'
+            href(name:'editLayout',page:'profileSetPage',params:[rid:rid,slot:preview],title:"Edit ${profileSetLabel(rid,preview)}")
+        }
+        section { href(name:'layouts',page:'profileSetsPage',params:[rid:rid],title:'All button layouts'); backToDial(rid) }
+    }
+}
+def dialBehaviorPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('dialBehaviorPage')
+    dynamicPage(name:'dialBehaviorPage',title:"${dialName(rid)} · Dial behavior",nextPage:'mainPage') {
+        section('Default selections') {
+            Map targets=targetOptions(rid)
+            String oldTarget=settings["defaultTarget_${rid}"]?.toString()
+            if (oldTarget && !targets.containsKey(oldTarget)) targets[oldTarget]="Unavailable device set #${oldTarget}"
+            if (targets) input "defaultTarget_${rid}",'enum',title:'Default device set',options:targets,required:false,submitOnChange:true
+            if (profileSetSlots(rid)) input "defaultProfileSet_${rid}",'enum',title:'Starting button layout (when no valid layout is selected)',options:profileSetOptions(rid),defaultValue:'__global__',required:true,submitOnChange:true
+            if (idleAction(rid)!='lock') {
+                Map choices=['__auto__':'Use compatible profile marked default (otherwise first compatible profile)']
+                profilesFor(rid).each { pr -> choices[pr.id.toString()]=profileOption(pr)+(pr.availableForTarget()?'':' (unavailable for current target)') }
+                String savedDefault=settings["defaultId_${rid}"]?.toString()
+                if (savedDefault && !choices.containsKey(savedDefault)) choices[savedDefault]="Unavailable profile #${savedDefault}"
+                input "defaultId_${rid}",'enum',title:'Default function in the Main layout',options:choices,defaultValue:'__auto__',required:true,submitOnChange:true
+                if (profileSetSlots(rid)) paragraph 'The active layout default takes priority.'
+                paragraph "Resolved default: ${defaultProfileFor(rid)?.profileName() ?: 'None compatible'}"
+            }
+        }
+        section('After rotary inactivity') {
+            input "idleAction_${rid}",'enum',title:'After rotary inactivity',options:[keep:'Keep current function',revert:'Return to default function',lock:'Disable rotary until a function is selected'],defaultValue:'keep',required:true,submitOnChange:true
+            if (idleAction(rid)!='keep') input "idleSeconds_${rid}",'number',title:'Inactivity timeout (seconds)',range:'1..86400',defaultValue:15,required:true
+            paragraph 'An inactivity lock is cleared by selecting a compatible function, not by changing a device set or button layout.'
+        }
+        section('Button timing') {
+            input "doubleMs_${rid}",'number',title:'Double-tap recognition window (ms)',range:'200..2000',defaultValue:750,required:true
+            paragraph 'Turning the dial after a short release commits a pending single push immediately.'
+        }
+        section('Status') {
+            def raw=rawDevice(rid)
+            paragraph "Active function: ${raw?.currentValue('activeFunction') ?: 'None'} · Mode: ${raw?.currentValue('dialMode') ?: 'Not initialized'}"
+            List unavailable=profilesFor(rid).findAll { !it.availableForTarget() }
+            if (unavailable) paragraph "Unavailable for selected target: ${unavailable.collect { it.profileName() }.join(', ')}"
+            if (raw?.currentValue('functionSelectionStatus')) paragraph "Last function selection: ${raw.currentValue('functionSelectionStatus')}"
+            paragraph 'Use the Rotary Input device in Rule Machine or Button Controller to receive physical events and select device sets, button layouts or functions.'
+        }
+        section { backToDial(rid) }
+    }
+}
+def removeSetPage(params=null) {
+    String rid=uiRid(params); String slot=params?.slot?.toString(); String kind=params?.kind?.toString()
+    if (!rid || !(kind in ['target','profile'])) return invalidEditor('removeSetPage')
+    if (!configuredSlots(rid,kind).contains(slot)) {
+        return dynamicPage(name:'removeSetPage',title:'Set removed',nextPage:'mainPage') {
+            section { paragraph(state.configNotice ?: 'This set is no longer available.'); href(name:'backList',page:kind=='target'?'deviceSetsPage':'profileSetsPage',params:[rid:rid],title:'Back to sets'); backToDial(rid) }
+        }
+    }
+    dynamicPage(name:'removeSetPage',title:"Remove ${setLabel(rid,kind,slot)}?",nextPage:'mainPage') {
+        section('Confirm removal') {
+            paragraph 'This removes the set, not the individual function profiles or Hubitat devices. Its ID will not be reused. Review any automations that refer to this set.'
+            input "remove_${kind}_${rid}_${slot}",'button',title:'Confirm remove set',submitOnChange:true
+            if (state.configNotice) paragraph state.configNotice
+        }
+        section {
+            href(name:'backList',page:kind=='target'?'deviceSetsPage':'profileSetsPage',params:[rid:rid],title:'Back to sets')
+            backToDial(rid)
         }
     }
 }
@@ -196,6 +694,26 @@ Map connectionConfig() {
      enabled: settings.enabled != false, debug: settings.debugLogging == true]
 }
 def appButtonHandler(String name) {
+    if (name.startsWith('newFunction_')) {
+        String tail=name.substring(12)
+        int sep=tail.indexOf('_')
+        if (sep>0) addFunctionProfile(tail.substring(sep+1),tail.substring(0,sep))
+        return
+    }
+    if (name.startsWith('duplicateFunction_')) {
+        String rid=name.substring(18)
+        if ((state.dials ?: [:]).containsKey(rid)) duplicateProfile(rid)
+        return
+    }
+    if (name.startsWith('addTarget_')) { addConfiguredSet(name.substring(10),'target'); return }
+    if (name.startsWith('addProfile_')) { addConfiguredSet(name.substring(11),'profile'); return }
+    if (name.startsWith('remove_target_') || name.startsWith('remove_profile_')) {
+        String kind=name.startsWith('remove_target_')?'target':'profile'
+        String tail=name.substring(kind=='target'?14:15)
+        int sep=tail.lastIndexOf('_')
+        if (sep>0) removeConfiguredSet(tail.substring(0,sep),kind,tail.substring(sep+1))
+        return
+    }
     switch(name) {
         case 'authorize': authorizeBridge(); break
         case 'discover': discoverDials(); break
@@ -203,9 +721,10 @@ def appButtonHandler(String name) {
         case 'duplicateProfile': duplicateProfile(); break
     }
 }
-String profileOption(pr) { "${pr.profileName()} — ${pr.functionTypeLabel()} [#${pr.id}]".toString() }
-void duplicateProfile() {
-    def source = (childApps ?: []).find { it.id.toString() == settings.duplicateSource?.toString() }
+String profileOption(pr) { "${pr.profileName()} · ${pr.functionTypeLabel()} · ${profileKindLabel(pr.profileKind())} [#${pr.id}]".toString() }
+void duplicateProfile(String rid=null) {
+    String sourceId=(rid ? settings["duplicateSource_${rid}"] : settings.duplicateSource)?.toString()
+    def source = (childApps ?: []).find { it.id.toString()==sourceId && (!rid || it.getDialId()==rid) }
     if (!source || !source.canDuplicate()) { state.copyNotice = 'Select an existing configured profile to duplicate.'; return }
     def copy = null
     try {
@@ -371,11 +890,72 @@ void configureDial(String rid) {
 void profileChanged(String rid) { if (rid) refreshActive(rid) }
 // Shared target sets use the parent app's authorized device selections. Slot IDs
 // are stable numbers; labels can change without changing the assignment.
-List targetSlots(String rid) {
-    int count=Math.max(0,Math.min(16,(settings["targetCount_${rid}"] ?: 0) as Integer))
+// Preserve the existing numeric IDs and settings on upgrade. Explicit lists
+// are created only after an add/remove. A deleted ID is never recycled, so a
+// rule or stale link cannot unexpectedly control a different set.
+List legacySlots(String rid,String kind) {
+    String key=kind=='target'?"targetCount_${rid}":"profileSetCount_${rid}"
+    int count=Math.max(0,Math.min(16,(settings[key] ?: 0) as Integer))
     count>0 ? (1..count).collect { it.toString() } : []
 }
-String targetLabel(String rid,String slot) { settings["targetName_${rid}_${slot}"]?.toString()?.trim() ?: "Target ${slot}".toString() }
+String configSlotKey(String rid,String kind) { "${kind}:${rid}".toString() }
+List configuredSlots(String rid,String kind) {
+    Map records=state.configuredSets ?: [:]
+    Map record=records[configSlotKey(rid,kind)]
+    record!=null ? (record.slots ?: []).collect { it.toString() } : legacySlots(rid,kind)
+}
+void addConfiguredSet(String rid,String kind) {
+    if (!(state.dials ?: [:]).containsKey(rid) || !(kind in ['target','profile'])) return
+    List slots=configuredSlots(rid,kind)
+    if (slots.size()>=16) { state.configNotice='Limit of 16 sets reached.'; return }
+    Map all=state.configuredSets ?: [:]
+    String key=configSlotKey(rid,kind)
+    String oldCount=kind=='target'?"targetCount_${rid}":"profileSetCount_${rid}"
+    String stem=kind=='target'?'targetName_':'profileSetName_'
+    boolean legacy=slots || settings[oldCount]!=null || (1..16).any { settings["${stem}${rid}_${it}"]!=null }
+    Map record=all[key] ?: [slots:slots,next:(legacy?17:1)] // never recycle dormant legacy IDs
+    int next=Math.max(1,(record.next ?: 17) as Integer)
+    String slot=next.toString()
+    all[key]=[slots:slots+[slot],next:next+1]
+    state.configuredSets=all
+    if (kind=='profile') {
+        List fresh=state.newIsolatedProfileSets ?: []
+        state.newIsolatedProfileSets=(fresh+["${rid}:${slot}".toString()]).unique()
+        state.buttonLayoutPresets=((state.buttonLayoutPresets ?: [])+["${rid}:${slot}".toString()]).unique()
+    }
+    state.configNotice="Added ${setLabel(rid,kind,slot)}. Open it to configure."
+}
+void removeConfiguredSet(String rid,String kind,String slot) {
+    if (!(state.dials ?: [:]).containsKey(rid) || !(kind in ['target','profile'])) return
+    List slots=configuredSlots(rid,kind)
+    if (!slots.contains(slot)) return
+    // Never let a pending relative rotation be sent to a fallback target after removal.
+    if (kind=='target' && selectedTarget(rid)==slot) {
+        profilesFor(rid).findAll { it.usesSharedTarget() }.each { it.discardPendingRotation() }
+    }
+    String name=setLabel(rid,kind,slot)
+    Map all=state.configuredSets ?: [:]
+    String key=configSlotKey(rid,kind)
+    Map record=all[key] ?: [slots:slots,next:17]
+    all[key]=[slots:slots.findAll { it!=slot },next:Math.max(1,(record.next ?: 17) as Integer)]
+    state.configuredSets=all
+    if (kind=='profile') {
+        state.newIsolatedProfileSets=(state.newIsolatedProfileSets ?: []).findAll { it!="${rid}:${slot}".toString() }
+        state.buttonLayoutPresets=(state.buttonLayoutPresets ?: []).findAll { it!="${rid}:${slot}".toString() }
+    }
+    // Stored preferences for the removed ID are left dormant; runtime lookup excludes it.
+    state.configNotice="Removed ${name}. Existing device and function profiles were retained."
+    if (rawDevice(rid)) {
+        if (kind=='target') {
+            configureTargetSelection(rid)
+            configureTargetSubscriptions()
+        }
+        configureProfileSetSelection(rid)
+        refreshActive(rid)
+    }
+}
+List targetSlots(String rid) { configuredSlots(rid,'target') }
+String targetLabel(String rid,String slot) { settings["targetName_${rid}_${slot}"]?.toString()?.trim() ?: "Device set ${slot}".toString() }
 // Preserve exactly the previous selection field for upgraded sensor-category
 // slots; both legacy keys now use an unrestricted picker. Never merge dormant
 // selections from the other old category, which may contain stale devices.
@@ -426,17 +1006,14 @@ void configureTargetSelection(String rid) {
 
 // Profile sets are independent of target selection and child app configuration.
 // Each mapping references a stable child ID, never rewrites global assignments.
-Map buttonOptions() { ['0':'None','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'] }
+Map buttonOptions() { ['0':'No button shortcut','1':'Button 1','2':'Button 2','3':'Button 3','4':'Button 4'] }
 Map gestureOptions() { [initial:'Immediate press',push:'Single push',held:'Long press / hold',double:'Double tap',released:'Release'] }
-List profileSetSlots(String rid) {
-    int count=Math.max(0,Math.min(16,(settings["profileSetCount_${rid}"] ?: 0) as Integer))
-    count>0 ? (1..count).collect { it.toString() } : []
-}
+List profileSetSlots(String rid) { configuredSlots(rid,'profile') }
 String profileSetLabel(String rid,String slot) {
-    slot=='__global__' ? 'Global assignments' : (settings["profileSetName_${rid}_${slot}"]?.toString()?.trim() ?: "Profile set ${slot}".toString())
+    slot=='__global__' ? 'Main button layout' : (settings["profileSetName_${rid}_${slot}"]?.toString()?.trim() ?: "Button layout ${slot}".toString())
 }
 Map profileSetOptions(String rid) {
-    Map opts=['__global__':'Global assignments']
+    Map opts=['__global__':'Main button layout']
     profileSetSlots(rid).each { slot -> opts[slot]=profileSetLabel(rid,slot) }
     opts
 }
@@ -451,16 +1028,48 @@ String profileSetMapGesture(String rid,String slot,String row) { settings["profi
 String profileSetMapProfile(String rid,String slot,String row) { settings["profileSetMapProfile_${rid}_${slot}_${row}"]?.toString() ?: '0' }
 List profileSetMappings(String rid,String slot) {
     if (!profileSetSlots(rid).contains(slot)) return []
-    profileSetRows(rid,slot).collect { row ->
+    List legacy=profileSetRows(rid,slot).collect { row ->
         [row:row,button:profileSetMapButton(rid,slot,row),gesture:profileSetMapGesture(rid,slot,row),profile:profileSetMapProfile(rid,slot,row)]
     }.findAll { it.button in (1..4) && it.profile!='0' }
+    // The editor overrides a specific gesture cell. Untouched cells retain
+    // their legacy mappings and precedence, including the automatic-default
+    // order. An explicit zero removes the override and the old mapping.
+    List out=[]
+    Set handled=[] as Set
+    legacy.each { m ->
+        String key=matrixKey(rid,slot,m.gesture,m.button as Integer)
+        String value=settings[key]?.toString()
+        if (!value) out << m
+        else if (!handled.contains(key) && value!='0') out << [row:m.row,button:m.button,gesture:m.gesture,profile:value]
+        handled.add(key)
+    }
+    uiGestures().each { g -> (1..4).each { n ->
+        String key=matrixKey(rid,slot,g,n)
+        String value=settings[key]?.toString()
+        if (!handled.contains(key) && value && value!='0') out << [row:"cell_${g}_${n}".toString(),button:n,gesture:g,profile:value]
+    } }
+    out
 }
 List profileSetMemberIds(String rid,String slot) {
-    // Only the first assigned row for each gesture is effective.
-    profileSetMappings(rid,slot).unique { "${it.button}:${it.gesture}".toString() }.collect { it.profile }.unique()
+    if (!validLayout(rid,slot)) return []
+    List ids=[]
+    // Preserve pre-upgrade ordering for untouched cells. New explicit actions
+    // replace their old function mapping even for defaults and retention.
+    profileSetMappings(rid,slot).unique { "${it.button}:${it.gesture}".toString() }.each { m ->
+        if (layoutAction(rid,slot,m.gesture,m.button as Integer)=='__legacy__' && !(m.profile in ['__none__','0'])) ids << m.profile
+    }
+    uiGestures().each { g -> (1..4).each { n ->
+        String source=slot
+        String action=layoutAction(rid,source,g,n)
+        if (action=='__main__' && source!='__global__') { source='__global__'; action=layoutAction(rid,source,g,n) }
+        if (action.startsWith('function:')) ids << action.substring(9)
+        else if (action=='__compatible__') ids.addAll(layoutCompatibleIds(rid,source,g,n))
+        else if (action=='__legacy__' && source=='__global__' && slot!='__global__') ids.addAll(standardProfileIds(rid,g,n))
+    } }
+    ids.unique()
 }
 String targetProfileSet(String rid,String target) {
-    if (!profileSetSlots(rid) || !target) return null
+    if (!target) return null
     String slot=settings["targetProfileSet_${rid}_${target}"]?.toString()
     profileSetOptions(rid).containsKey(slot) ? slot : null
 }
@@ -485,7 +1094,7 @@ def defaultForProfileSet(String rid,String slot) {
 }
 void publishProfileSet(String rid,String slot) {
     def raw=rawDevice(rid); if (!raw) return
-    Map opts=profileSetOptions(rid)
+    Map opts=profileSetOptions(rid)+['__global__':'Global assignments']
     raw.updateProfileSets(opts.collect { id,name -> "${id}: ${name}" }.join(' | '),slot,opts[slot] ?: 'Global assignments')
 }
 void waitForProfileSetFunction(String rid,String reason) {
@@ -528,7 +1137,7 @@ void activateProfileSet(String rid,String slot) {
     }
     // A selection synchronizes the value without commanding the physical device.
     publishSelection(rid,target)
-    raw.reportFunctionSelection("Selected ${target.profileName()} (profile set ${profileSetLabel(rid,slot)})")
+    raw.reportFunctionSelection("Selected ${target.profileName()} (button layout ${profileSetLabel(rid,slot)})")
     target.onSelected()
     armTimeout(rid)
 }
@@ -546,10 +1155,12 @@ void configureProfileSetSelection(String rid) {
     if (!profileSetOptions(rid).containsKey(current) || newlyEnabled || (linked && bindingChanged)) {
         String next=linked ?: defaultProfileSet(rid)
         if (!current && next=='__global__') publishProfileSet(rid,next)
-        else activateProfileSet(rid,next)
+        else if (linked) activateProfileSet(rid,next)
+        else selectLayout(rid,next)
     } else publishProfileSet(rid,current)
 }
 String resolveProfileSet(String rid,String identifier) {
+    if (identifier?.equalsIgnoreCase('Global assignments') || identifier?.equalsIgnoreCase('Standard button assignments') || identifier?.equalsIgnoreCase('Main layout') || identifier?.equalsIgnoreCase('Main button layout')) return '__global__'
     Map opts=profileSetOptions(rid)
     if (opts.containsKey(identifier)) return identifier
     List found=opts.findAll { id,name -> name.equalsIgnoreCase(identifier ?: '') }.keySet().toList()
@@ -558,8 +1169,25 @@ String resolveProfileSet(String rid,String identifier) {
 void selectProfileSetFromRaw(String dni,String identifier) {
     String rid=dialIdFromDni(dni); if (!rid || settings.enabled==false) return
     String slot=resolveProfileSet(rid,identifier)
-    if (slot) activateProfileSet(rid,slot)
+    if (slot) selectLayout(rid,slot)
     else log.warn 'HTDC: unknown or ambiguous profile set'
+}
+
+// Direct layout activation can select devices first. A layout reached from
+// a device set uses activateProfileSet directly, so links never recurse.
+void selectLayout(String rid,String slot) {
+    if (!validLayout(rid,slot)) {
+        rawDevice(rid)?.reportFunctionSelection('Button layout unavailable.')
+        return
+    }
+    String configured=settings["layoutTarget_${rid}_${slot}"]?.toString()
+    String target=layoutTarget(rid,slot)
+    if (slot!='__global__' && configured && configured!='__keep__' && !target) {
+        rawDevice(rid)?.reportFunctionSelection('Layout device set unavailable. Devices and layout unchanged.')
+        return
+    }
+    if (target) selectTarget(rid,target,slot)
+    else activateProfileSet(rid,slot)
 }
 
 void selectTarget(String rid,String identifier,String overrideProfileSet=null) {
@@ -663,33 +1291,73 @@ void modeTimeoutFromRaw(String dni) {
     else if (idleAction(rid) == 'revert') revertDial(rid)
 }
 void selectFromRaw(String dni, String identifier) { String rid = dialIdFromDni(dni); if (rid) selectProfile(rid, identifier) }
-void buttonGestureFromRaw(String dni, Integer number, String gesture) {
-    String rid = dialIdFromDni(dni); if (!rid || settings.enabled == false) return
-    List targets=targetSlots(rid).findAll { targetButton(rid,it)==number && targetGesture(rid,it)==gesture && slotDevices(rid,it) }
-    if (targets.size()>1) log.warn 'HTDC: duplicate target gesture; lowest target number wins.'
-    List sets=profileSetSlots(rid).findAll { profileSetButton(rid,it)==number && profileSetGesture(rid,it)==gesture }
-    if (sets.size()>1) log.warn 'HTDC: duplicate profile set selection gesture; lowest set number wins.'
+void selectCompatibleFunction(String rid,List ids) {
+    List candidates = profilesFor(rid).findAll { ids.contains(it.id.toString()) }
+    List available = candidates.findAll { it.availableForTarget() }
+    if (available.size()>1) log.warn 'HTDC: multiple compatible functions; lowest profile ID wins.'
+    if (available) selectProfile(rid,available[0].id.toString())
+    else if (candidates) selectProfile(rid,candidates[0].id.toString())
+    else if (ids) rawDevice(rid)?.reportFunctionSelection('Assigned functions unavailable.')
+}
+void legacyButtonInteraction(String rid,Integer number,String interaction,String mainOverride=null) {
+    List targets=targetSlots(rid).findAll { targetButton(rid,it)==number && targetGesture(rid,it)==interaction && slotDevices(rid,it) }
+    if (targets.size()>1) log.warn 'HTDC: duplicate device-set interaction; lowest target number wins.'
+    List sets=profileSetSlots(rid).findAll { profileSetButton(rid,it)==number && profileSetGesture(rid,it)==interaction }
+    if (sets.size()>1) log.warn 'HTDC: duplicate profile-set selection interaction; lowest set number wins.'
     String desired=sets ? sets[0].toString() : null
     if (targets) selectTarget(rid,targets[0].toString(),desired)
     else if (desired) activateProfileSet(rid,desired)
-    // An explicit mapping reserves the gesture, even if its profile is
-    // paused, deleted or incompatible. Never silently trigger a global action.
-    List assigned=profileSetMappings(rid,selectedProfileSet(rid)).findAll { it.button==number && it.gesture==gesture }
-    if (assigned) {
-        if (assigned.size()>1) log.warn 'HTDC: duplicate profile set mapping; first mapping wins.'
-        String id=assigned[0].profile
+    // Preserve previous behavior, including the legacy destination mapping.
+    // When another layout explicitly inherits a legacy Main action, resolve
+    // its old Main mapping unless a navigation shortcut loads a layout.
+    String activeSet=selectedProfileSet(rid)
+    if (mainOverride && !desired && !(targets && targetProfileSet(rid,targets[0].toString()))) activeSet='__global__'
+    String id=cellProfile(rid,activeSet,interaction,number)
+    if (id=='__none__') return
+    if (id!='0') {
         def mapped=profilesFor(rid).find { it.id.toString()==id }
         if (mapped) selectProfile(rid,id)
         else rawDevice(rid)?.reportFunctionSelection("Profile set mapping unavailable: #${id}")
         return
     }
-    List candidates = profilesFor(rid).findAll { it.selectionButton() == number && it.selectionGesture() == gesture }
-    List available = candidates.findAll { it.availableForTarget() }
-    if (available.size() > 1) log.warn 'HTDC: duplicate compatible gesture mapping; lowest profile ID wins.'
-    // A button can be reused for functions appropriate to different target sets.
-    // If none is compatible, use the common rejection path for diagnostics.
-    if (available) selectProfile(rid, available[0].id.toString())
-    else if (candidates) selectProfile(rid, candidates[0].id.toString())
+    selectCompatibleFunction(rid,standardProfileIds(rid,interaction,number))
+}
+void buttonGestureFromRaw(String dni,Integer number,String gesture) {
+    String rid=dialIdFromDni(dni); if (!rid || settings.enabled==false || !(number in (1..4)) || !uiGestures().contains(gesture)) return
+    String initialLayout=selectedProfileSet(rid)
+    String source=initialLayout
+    String action=layoutAction(rid,source,gesture,number)
+    boolean inherited=false
+    if (source!='__global__' && action=='__main__') {
+        source='__global__'
+        action=layoutAction(rid,source,gesture,number)
+        inherited=true
+    }
+    // Resolve one action. No automatic lookup in the newly loaded layout.
+    if (action=='__none__' || action=='__main__') return
+    if (action=='__legacy__') {
+        legacyButtonInteraction(rid,number,gesture,inherited?'main':null)
+        return
+    }
+    if (action=='__compatible__') {
+        selectCompatibleFunction(rid,layoutCompatibleIds(rid,source,gesture,number))
+        return
+    }
+    if (action.startsWith('function:')) {
+        selectProfile(rid,action.substring(9))
+        return
+    }
+    if (action.startsWith('device:')) {
+        String id=action.substring(7)
+        if (targetOptions(rid).containsKey(id)) selectTarget(rid,id)
+        else rawDevice(rid)?.reportFunctionSelection('Button device set unavailable.')
+        return
+    }
+    if (action.startsWith('layout:')) {
+        selectLayout(rid,action.substring(7))
+        return
+    }
+    rawDevice(rid)?.reportFunctionSelection('Button action unavailable.')
 }
 void handleHueResource(Map r) {
     if (settings.enabled == false) return
