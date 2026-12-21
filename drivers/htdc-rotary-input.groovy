@@ -1,6 +1,6 @@
 /*
  * HTDC Rotary Input
- * Hue Tap Dial Controller v0.3.16 beta
+ * Hue Tap Dial Controller v0.4.17 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -41,7 +41,8 @@ metadata {
         attribute 'activeTargetId','string'; attribute 'activeTarget','string'; attribute 'availableTargets','string'
         attribute 'activeProfileSetId','string'; attribute 'activeProfileSet','string'; attribute 'availableProfileSets','string'
         command 'selectProfileSet', [[name:'Profile set name or ID*',type:'STRING']]
-        command 'selectTarget', [[name:'Target name or ID*',type:'STRING']]
+        command 'selectTarget', [[name:'Device set name or ID*',type:'STRING']]
+        command 'selectTargetAndLayout', [[name:'Device set name or ID*',type:'STRING'],[name:'Button layout name or ID*',type:'STRING']]
         command 'selectFunction', [[name:'Profile name or ID*',type:'STRING']]
         command 'testClockwise', [[name:'Steps*',type:'NUMBER']]
         command 'testCounterclockwise', [[name:'Steps*',type:'NUMBER']]
@@ -58,11 +59,7 @@ void initialize() {
     restoreModeTimer()
 }
 void configureModePolicy(String action, Integer seconds, Integer doubleMs) {
-    boolean changed = state.idlePolicy?.toString() != action
-    boolean durationChanged = state.idleSeconds != seconds
     state.idlePolicy=action; state.idleSeconds=seconds; state.doubleMs=doubleMs
-    if (changed || action=='keep') cancelModeTimeout()
-    else if (durationChanged && state.modeDeadline) armModeTimeout(seconds)
     sendEvent(name:'numberOfButtons',value:4)
 }
 void armModeTimeout(Integer seconds) {
@@ -112,6 +109,7 @@ void updateProfileSets(String options,String id,String name) {
 }
 void selectProfileSet(String id) { parent.selectProfileSetFromRaw(device.deviceNetworkId,id) }
 void selectTarget(String id) { parent.selectTargetFromRaw(device.deviceNetworkId,id) }
+void selectTargetAndLayout(String target,String layout) { parent.selectTargetAndLayoutFromRaw(device.deviceNetworkId,target,layout) }
 void selectFunction(String id) { parent.selectFromRaw(device.deviceNetworkId,id) }
 Integer tapWindow() { Math.max(200,Math.min(2000,(state.doubleMs ?: 750) as Integer)) }
 boolean validButton(Integer n) { n!=null && n>=1 && n<=4 }

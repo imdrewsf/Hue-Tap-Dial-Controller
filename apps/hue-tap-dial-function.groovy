@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.3.16 beta
+ * Hue Tap Dial Controller v0.4.17 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -78,7 +78,7 @@ String universalTargetSettingKey() {
     state.legacyUniversalSensor==true ? 'universalSensor' : 'universalActuator'
 }
 def universalTarget() {
-    def t=settings[universalTargetSettingKey()]
+    def t=dynamicKind() ? settings[universalTargetSettingKey()] : outputDevices().find { it.id.toString()==settings.universalExampleId?.toString() }
     if (!t || t.deviceNetworkId?.startsWith('htdc-')) return null
     t
 }
@@ -157,7 +157,7 @@ boolean universalReady() {
 }
 void universalOutput(t, BigDecimal v) {
     String cmd=settings.universalCommand?.toString(); Map choice=universalChoice()
-    if (!universalReady() || !t || !t.hasCommand(cmd) || (usesSharedTarget() && !sharedCompatible(t))) return
+    if (!universalReady() || !t || !t.hasCommand(cmd) || !sharedCompatible(t)) return
     if (choice.kind=='enum') {
         List vals=choice.values ?: []; int index=v.intValue()
         if (index>=0 && index<vals.size()) t."${cmd}"(vals[index].toString())
@@ -179,7 +179,7 @@ boolean canDuplicate() { state.createdMode != null && settings.dial && settings.
 Map duplicateConfiguration() {
     Map schema = [dial:'enum',mode:'enum',delivery:'enum',targetSource:'enum',fanOptions:'enum',universalPicker:'enum',
         universalUntyped:'bool',universalCommand:'enum',universalSync:'bool',universalAttribute:'enum',
-        sceneCount:'number',blindProperty:'enum',tiltPicker:'enum',forceSaturation:'bool',hueSaturation:'number',
+        fixedDeviceSet:'enum',universalExampleId:'enum',sceneCount:'number',blindProperty:'enum',tiltPicker:'enum',forceSaturation:'bool',hueSaturation:'number',
         syncTarget:'bool',referenceId:'enum',minValue:'decimal',maxValue:'decimal',increment:'decimal',
         sensitivity:'decimal',acceleration:'bool',fastThreshold:'decimal',fastMultiplier:'decimal',wrap:'bool',
         reverse:'bool',timing:'enum',intervalMs:'number',idleMs:'number']
@@ -191,20 +191,16 @@ Map duplicateConfiguration() {
     }
     result.delivery=[type:'enum',value:direct()?'direct':'virtual']
     result.targetSource=[type:'enum',value:usesSharedTarget()?'shared':'fixed']
-    if (settings.mode == 'universal') {
-        String key = universalTargetSettingKey()
+    if (settings.mode == 'universal' && usesSharedTarget()) {
+        String key=universalTargetSettingKey()
         if (key=='universalSensor') result.universalPicker=[type:'enum',value:'sensor']
-        def target = universalTarget()
-        if (target) result[key] = [type:'capability.*', value:target.id.toString()]
-        // Untyped command confirmations are intentionally not carried over.
-    } else if (settings.mode == 'scene' && direct()) {
-        (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).each { i ->
-            def target = settings["scene${i}"]
-            if (target) result["scene${i}".toString()] = [type:'capability.switch',value:target.id.toString()]
+        def target=universalTarget()
+        if (target) result[key]=[type:'capability.*',value:target.id.toString()]
+    } else if (settings.mode=='scene' && direct()) {
+        sceneIndices().each { i ->
+            def id=settings["sceneMember${i}"]
+            if (id) result["sceneMember${i}".toString()]=[type:'enum',value:id.toString()]
         }
-    } else if (direct() && spec().cap && !usesSharedTarget()) {
-        List ids = targetsList().collect { it.id.toString() }
-        if (ids) result.targets = [type:"capability.${spec().cap}".toString(),value:ids]
     }
     result
 }
@@ -239,7 +235,7 @@ String profileKind() {
     usesSharedTarget() ? 'dynamic' : direct() ? 'fixed' : 'virtual'
 }
 String profileKindLabel() { [fixed:'Fixed device profile',dynamic:'Dynamic device profile',virtual:'Virtual profile'][profileKind()] }
-String profileStateLabel() { settings.paused==true ? 'Paused' : state.configured==true ? 'Ready' : 'Needs setup' }
+String profileStateLabel() { settings.paused==true ? 'Paused' : state.configured==true ? (availableForTarget() ? 'Ready' : 'No compatible devices') : 'Needs setup' }
 Map functionOptionsFor(String kind) {
     Map choices=types()
     if (kind=='fixed') choices=choices.findAll { k,v -> !(k in ['generic','relative']) }
@@ -277,7 +273,7 @@ def virtualDevice() { getChildDevice(dni()) }
 // Keep the alias at runtime until a previously installed profile is opened or saved.
 boolean direct() {
     if (state.profileKind=='virtual') return false
-    if (state.profileKind in ['fixed','dynamic']) return spec().cap!=null
+    if (state.profileKind in ['fixed','dynamic']) return settings.mode=='universal' || spec().cap!=null
     settings.mode=='universal' || (settings.delivery in ['direct','combined'] && spec().cap != null)
 }
 void migrateDelivery() {
@@ -286,8 +282,18 @@ void migrateDelivery() {
         catch (Exception ex) { log.warn "Unable to migrate legacy output preference: ${ex.message}" }
     }
 }
+boolean dynamicKind() { state.profileKind ? state.profileKind=='dynamic' : settings.targetSource=='shared' }
 boolean supportsSharedTarget() { settings.mode && !(settings.mode in ['scene','relative','generic']) && spec().cap != null }
-boolean usesSharedTarget() { (state.profileKind ? state.profileKind=='dynamic' : settings.targetSource=='shared') && direct() && supportsSharedTarget() }
+boolean usesSharedTarget() { dynamicKind() && settings.mode && !(settings.mode in ['scene','relative','generic']) && (settings.mode=='universal' || direct()) }
+boolean usesDeviceSet() { direct() && settings.mode!=null }
+String outputSetId() { dynamicKind() ? parent.selectedTarget(getDialId()) : settings.fixedDeviceSet?.toString() }
+List outputDevices() { parent.slotDevices(getDialId(),outputSetId()) ?: [] }
+List sceneIndices() { (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).toList() }
+def sceneDevice(Integer index) {
+    String id=settings["sceneMember${index}"]?.toString()
+    outputDevices().find { it.id.toString()==id && it.hasCommand('on') }
+}
+boolean sceneReady() { sceneIndices().every { sceneDevice(it as Integer)!=null } }
 boolean sharedCompatible(t) {
     if (!t || t.deviceNetworkId?.startsWith('htdc-')) return false
     if (settings.mode=='universal') {
@@ -297,6 +303,7 @@ boolean sharedCompatible(t) {
         return template.kind!='enum' || candidate.values==template.values
     }
     switch(settings.mode) {
+        case 'scene': return t.hasCommand('on')
         case 'brightness': return t.hasCommand('setLevel') && t.hasCommand('off')
         case 'volume': return t.hasCommand('setVolume')
         case 'hue': return t.hasCommand(settings.forceSaturation ? 'setColor' : 'setHue')
@@ -309,24 +316,22 @@ boolean sharedCompatible(t) {
     }
     false
 }
-List sharedCandidates() { (parent.selectedTargetDevices(getDialId()) ?: []).findAll { sharedCompatible(it) } }
-// Availability is separate from enabled/configured status. Incompatible shared
-// profiles stay installed and retain their mappings; only activation is gated.
-boolean availableForTarget() { !usesSharedTarget() || !sharedCandidates().isEmpty() }
-String sharedKey() { parent.selectedTargetKey(getDialId()) ?: '' }
-List targetsList() {
-    if (!direct() || settings.mode == 'scene') return []
-    if (usesSharedTarget()) return sharedCandidates()
-    if (settings.mode=='universal') { def t=universalTarget(); return t ? [t] : [] }
-    return (settings.targets ?: []).findAll { !it.deviceNetworkId?.startsWith('htdc-') }
+List sharedCandidates() { outputDevices().findAll { sharedCompatible(it) } }
+// Every direct profile uses its own or the active named device set.
+boolean availableForTarget() {
+    if (!usesDeviceSet()) return true
+    settings.mode=='scene' ? sceneReady() : !sharedCandidates().isEmpty()
 }
+String sharedKey() { parent.targetSetKey(getDialId(),outputSetId()) ?: '' }
+List targetsList() { usesDeviceSet() ? sharedCandidates() : [] }
+
 def mainPage() {
     migrateDelivery()
     applyDraftKind()
     Map s=spec()
     String kind=profileKind()
     boolean orphanDraft=!state.createdMode && !state.profileKind && !state.copyReview
-    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.3.16 beta",install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.4.17 beta",install:true,uninstall:true) {
         section('Function profile') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: check its devices and settings, then turn off Pause and select Done. Configure its button assignments separately in the controller.'
@@ -351,10 +356,18 @@ def mainPage() {
             section(kind=='fixed'?'Devices to control':kind=='dynamic'?'Dynamic device profile settings':'Virtual output settings') {
                 if (kind=='dynamic') paragraph 'The dial adjusts compatible devices in the selected device set. Choose the function settings here; choose devices separately under Dial-controlled device sets in the controller.'
                 else if (kind=='virtual') paragraph 'This profile reports a value through its virtual device. It does not control physical devices directly.'
-                else paragraph 'This profile always controls its assigned device or group, regardless of which device set is selected.'
+                else paragraph 'This profile always controls its assigned device set, regardless of the active device set.'
                 if (settings.mode == 'fan') input 'fanOptions','enum',title:'Supported speeds (fixed order)',options:['off','low','medium-low','medium','medium-high','high','auto'],multiple:true,defaultValue:['off','low','medium','high'],submitOnChange:true
+                if (direct() && kind=='fixed') {
+                    Map choices=parent.targetOptions(getDialId())
+                    String saved=settings.fixedDeviceSet?.toString()
+                    if (saved && !choices.containsKey(saved)) choices[saved]='Unavailable device set'
+                    input 'fixedDeviceSet','enum',title:'Fixed device set',options:choices,required:true,submitOnChange:true
+                    paragraph 'Create or edit named device sets in Dial-controlled device sets on the controller. A fixed profile never changes the active device set.'
+                }
                 if (settings.mode=='universal') {
-                    input universalTargetSettingKey(),'capability.*',title:usesSharedTarget()?'Example device (choose a compatible command)':'Device to control',multiple:false,required:true,submitOnChange:true,showFilter:true
+                    if (usesSharedTarget()) input universalTargetSettingKey(),'capability.*',title:'Example device (choose a compatible command)',multiple:false,required:true,submitOnChange:true,showFilter:true
+                    else input 'universalExampleId','enum',title:'Example device from fixed device set',options:outputDevices().collectEntries { [(it.id.toString()):it.displayName] },required:true,submitOnChange:true
                     if (universalTarget()) {
                         input 'universalUntyped','bool',title:'Show custom setters with missing parameter metadata (advanced)',defaultValue:false,submitOnChange:true
                         Map choices=universalCommands()
@@ -370,7 +383,7 @@ def mainPage() {
                                 Map attrs=['__auto__':'Automatic (match command to attribute)','__none__':'No synchronization attribute']
                                 universalAttributes().each { a -> attrs[a]=a }
                                 input 'universalAttribute','enum',title:'Synchronization attribute',options:attrs,defaultValue:'__auto__',required:true,submitOnChange:true
-                                if (usesSharedTarget()) paragraph 'The selected set’s preferred reference is used if it supports the command and selected synchronization attribute. Otherwise a compatible device in the set is used.'
+                                if (usesDeviceSet()) paragraph 'The output device set’s preferred reference is used if it supports the command and selected synchronization attribute. Otherwise a compatible device in the set is used.'
                                 String attr=universalSyncAttribute()
                                 if (attr) paragraph "Reading ${attr}: ${universalTarget().currentValue(attr)}. The attribute must report a number or matching choice."
                                 else paragraph 'No matching attribute; the virtual endpoint will maintain its own value. Select an attribute manually if available.'
@@ -380,14 +393,12 @@ def mainPage() {
                     } else paragraph 'Select a physical or independently installed virtual target. HTDC-generated targets are excluded to prevent loops.'
                 } else if (settings.mode == 'scene') {
                     input 'sceneCount','number',title:'Number of scene slots (1–20)',range:'1..20',defaultValue:3,required:true,submitOnChange:true
-                    if (direct()) (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).each { i -> input "scene${i}",'capability.switch',title:"Slot ${i}: scene switch",required:true,multiple:false }
+                    if (direct()) sceneIndices().each { i -> input "sceneMember${i}",'enum',title:"Slot ${i}: scene switch from fixed device set",options:outputDevices().findAll { it.hasCommand('on') }.collectEntries { [(it.id.toString()):it.displayName] },required:true }
                 } else if (direct()) {
                     if (settings.mode == 'blinds') {
                         input 'blindProperty','enum',title:'Property to control',options:[position:'Position (raise/lower)',tilt:'Tilt (slat angle)'],defaultValue:'position',required:true,submitOnChange:true
-                        if (!usesSharedTarget() && blindProperty()=='tilt') input 'tiltPicker','enum',title:'Target device capability',options:[blind:'Window Blind (standard)',shade:'Window Shade (custom tilt drivers)'],defaultValue:'blind',required:true,submitOnChange:true
                         paragraph 'The virtual shade position represents the selected property. Synchronization reads that property from the physical device.'
                     }
-                    if (!usesSharedTarget()) input 'targets',"capability.${s.cap}",title:'Devices to control',multiple:true,required:true,submitOnChange:true
                     if (settings.mode=='blinds') targetsList().each { t ->
                         String cmd=blindCommand(t)
                         if (!cmd) paragraph "Warning: ${t.displayName} has no supported ${blindProperty()} command. This target will be skipped."
@@ -400,8 +411,7 @@ def mainPage() {
                     }
                     if (settings.mode in ['heat','cool']) paragraph "Use the hub's temperature scale (${location.temperatureScale}); adjust range accordingly."
                     input 'syncTarget','bool',title:'Start adjustments from the device’s current value',defaultValue:true,submitOnChange:true
-                    if (usesSharedTarget() && settings.syncTarget != false) paragraph 'Uses the selected device set’s reference when it can report this function. Otherwise, uses the first compatible device that reports the value.'
-                    if (!usesSharedTarget() && settings.syncTarget != false && settings.targets) input 'referenceId','enum',title:'Reference device (defaults to first selected target)',options:targetsList().collectEntries { [(it.id.toString()):it.displayName] },required:false
+                    if (usesDeviceSet() && settings.syncTarget != false) paragraph 'Uses the output device set’s reference when it can report this function. Otherwise, uses the first compatible device that reports the value.'
                     paragraph 'Companion-created devices are excluded as direct targets to prevent loops.'
                 }
             }
@@ -428,17 +438,14 @@ def mainPage() {
                     input 'idleMs','number',title:'Rotation stop timeout (ms)',range:'300..5000',defaultValue:700,required:true
                 } else { input 'reverse','bool',title:'Reverse signed movement',defaultValue:false; paragraph 'Every rotation report produces a signed value, even if identical to the last report.' }
             }
-            section('Optional default preference') {
-                input 'defaultProfile','bool',title:'Prefer this profile when automatic function selection is used',defaultValue:false
-                paragraph 'A specific default selected in Dial behavior or a button layout takes priority.'
-            }
+
             section('Status') {
                 paragraph "${virtualDevice() ? 'Virtual device: '+virtualDevice().displayName : 'Virtual device will be created on Done.'}"
-                if (usesSharedTarget()) {
-                    paragraph "Selected device set: ${parent.targetOptions(getDialId())[parent.selectedTarget(getDialId())] ?: 'None'}"
-                    paragraph "Availability: ${availableForTarget() ? 'Selectable' : 'Unavailable — no compatible device in current set'}"
+                if (usesDeviceSet()) {
+                    paragraph "Output device set: ${parent.targetOptions(getDialId())[outputSetId()] ?: 'None'}"
+                    paragraph "Availability: ${availableForTarget() ? 'Selectable' : 'Unavailable: no compatible device or incomplete scene slots'}"
                     paragraph "Compatible devices: ${targetsList().collect { it.displayName }.join(', ') ?: 'None'}"
-                    List skipped=(parent.selectedTargetDevices(getDialId()) ?: []).findAll { !sharedCompatible(it) }
+                    List skipped=outputDevices().findAll { !sharedCompatible(it) }
                     if (skipped) paragraph "Incompatible devices (skipped): ${skipped.collect { it.displayName }.join(', ')}"
                 }
                 if (state.error) paragraph state.error
@@ -448,7 +455,7 @@ def mainPage() {
 }
 def installed() { initialize() }
 def updated() {
-    if (usesSharedTarget() || state.sharedTargetKey!=null || settings.mode in ['blinds','universal']) { state.pending=null; state.rotating=false; state.ignoreFeedbackUntil=0L; unschedule('finishRotation'); unschedule('flushOutput') }
+    if (usesDeviceSet() || state.sharedTargetKey!=null || settings.mode in ['blinds','universal']) { state.pending=null; state.rotating=false; state.ignoreFeedbackUntil=0L; unschedule('finishRotation'); unschedule('flushOutput') }
     else finishRotation()
     initialize()
 }
@@ -464,20 +471,9 @@ void initialize() {
         parent.profileChanged(getDialId())
         return
     }
-    if (state.profileKind && direct() && !usesSharedTarget() && settings.mode!='universal' &&
-        (settings.mode=='scene' ? (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).any { !settings["scene${it}"] } : !targetsList())) {
-        state.error='Select the required device or scene switches before using this fixed device profile.'
-        state.configured=false
-        parent.profileChanged(getDialId())
-        return
-    }
-    if (state.copyReview && settings.paused != true) {
-        // An unpaused copy is allowed only after its selected direct targets exist.
-        boolean missing = direct() && !usesSharedTarget() && (settings.mode == 'scene' ? (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).any { !settings["scene${it}"] } : !targetsList())
-        if (missing) {
-            state.error='Duplicate has no valid direct target (or a scene slot is missing). Review the targets and save again.'
-            state.configured=false; parent.profileChanged(getDialId()); return
-        }
+    if (direct() && !usesSharedTarget() && !availableForTarget()) {
+        state.error='Choose a fixed device set with compatible devices and complete any scene or universal command settings.'
+        state.configured=false; parent.profileChanged(getDialId()); return
     }
     app.updateLabel(settings.profileLabel)
     Map s=spec(); Map b=bounds()
@@ -485,8 +481,8 @@ void initialize() {
     if (settings.mode=='universal' && !universalReady()) { state.error='Select a valid universal target and command; confirm untyped numeric commands and check the synchronization attribute.'; state.configured=false; parent.profileChanged(getDialId()); return }
     state.error=null
     if (settings.mode=='universal') {
-        String key="${universalTarget().id}:${settings.universalCommand}"
-        if (state.universalKey!=key) { state.exact=null; state.value=null; state.universalKey=key }
+        String key="${universalTarget().id}:${settings.universalCommand}:${settings.universalAttribute}:${universalValues().join(',')}"
+        if (state.universalKey!=key) { state.exact=null; state.value=null; state.sharedValues=[:]; state.sharedTargetKey=null; state.universalKey=key }
     }
     def v
     try { v=virtualDevice() ?: addChildDevice('imdrewsf',"HTDC ${s.driver}",dni(),[label:profileName(),isComponent:false]) }
@@ -498,13 +494,8 @@ void initialize() {
     BigDecimal initial=state.exact != null ? state.exact as BigDecimal : b.min
     if (state.exact == null && settings.mode in ['brightness','volume','hue','saturation','blinds','generic']) initial=50
     if (state.exact == null && settings.mode in ['heat','cool']) initial=(b.min+b.max)/2
-    if (usesSharedTarget()) sharedTargetChanged()
-    else {
-        updateValue(initial,false,false)
-        state.sharedTargetKey=null
-        def ref=referenceDevice()
-        if (ref && s.attr) { subscribe(ref,s.attr,'referenceChanged'); if (settings.mode=='brightness') subscribe(ref,'switch','referenceChanged'); syncReference() }
-    }
+    if (usesDeviceSet()) sharedTargetChanged()
+    else { updateValue(initial,false,false); state.sharedTargetKey=null }
     parent.profileChanged(getDialId())
 }
 Map bounds() {
@@ -518,26 +509,9 @@ Map bounds() {
     if (settings.mode=='ct') valid=valid && lo>=1000 && hi<=20000
     [min:lo,max:hi,step:step,valid:valid]
 }
-def referenceDevice() {
-    if (usesSharedTarget()) {
-        if (settings.mode=='universal' ? !universalSyncAttribute() : settings.syncTarget==false) return null
-        String attr=spec().attr
-        List eligible=targetsList().findAll { attr && it.hasAttribute(attr) }
-        String preferred=parent.selectedTargetReferenceId(getDialId())
-        return eligible.find { it.id.toString()==preferred } ?: eligible.find { true }
-    }
-    if (settings.mode=='universal') { def t=universalTarget(); return t && universalSyncAttribute() ? t : null }
-    if (settings.syncTarget == false || settings.mode in ['scene','relative','generic']) return null
-    List t=targetsList()
-    if (settings.mode=='blinds') t=t.findAll { blindCommand(it) && it.hasAttribute(blindProperty()) }
-    t.find { it.id.toString()==settings.referenceId?.toString() } ?: t.find { true }
-}
-void referenceChanged(evt) {
-    if (state.rotating || now() < ((state.ignoreFeedbackUntil ?: 0) as Long)) return
-    syncReference()
-}
-BigDecimal readReferenceValue() {
-    def ref=referenceDevice(); if (!ref) return null
+// A reference must report a usable value, not merely advertise an attribute.
+BigDecimal referenceValueFor(ref) {
+    if (!ref) return null
     String attr=spec().attr; if (!attr) return null
     try {
         def val=ref.currentValue(attr)
@@ -547,6 +521,19 @@ BigDecimal readReferenceValue() {
         return val!=null ? val as BigDecimal : null
     } catch (Exception ignored) { return null }
 }
+def referenceDevice() {
+    if (!usesDeviceSet() || settings.mode in ['scene','relative','generic']) return null
+    if (settings.mode=='universal' ? !universalSyncAttribute() : settings.syncTarget==false) return null
+    String attr=spec().attr
+    List eligible=targetsList().findAll { attr && it.hasAttribute(attr) }
+    String preferred=parent.targetReferenceId(getDialId(),outputSetId())
+    eligible.find { it.id.toString()==preferred && referenceValueFor(it)!=null } ?: eligible.find { referenceValueFor(it)!=null }
+}
+void referenceChanged(evt) {
+    if (state.rotating || now() < ((state.ignoreFeedbackUntil ?: 0) as Long)) return
+    syncReference()
+}
+BigDecimal readReferenceValue() { referenceValueFor(referenceDevice()) }
 void syncReference() {
     BigDecimal reported=readReferenceValue()
     if (reported!=null && (state.value==null || reported!=(state.value as BigDecimal))) updateValue(reported,false,false)
@@ -554,7 +541,7 @@ void syncReference() {
 // Remember values separately for each selected target set, and discard stale
 // pending output on configuration changes or asynchronous callbacks.
 void sharedTargetChanged() {
-    if (!usesSharedTarget()) return
+    if (!usesDeviceSet()) return
     String key=sharedKey()
     if (state.sharedTargetKey!=key) {
         Map remembered=state.sharedValues ?: [:]
@@ -585,12 +572,11 @@ void sharedTargetChanged() {
     } else if (!state.rotating && now()>=((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference()
 }
 void sharedReferenceEvent(String id,String attr) {
-    if (!usesSharedTarget()) return
+    if (!usesDeviceSet()) return
     if (state.sharedTargetKey!=sharedKey()) { sharedTargetChanged(); return }
-    def ref=referenceDevice()
-    if (ref && ref.id.toString()==id && (attr==spec().attr || (settings.mode=='brightness' && attr=='switch'))) referenceChanged(null)
+    if (targetsList().any { it.id.toString()==id } && (attr==spec().attr || (settings.mode=='brightness' && attr=='switch'))) referenceChanged(null)
 }
-void onSelected() { if (usesSharedTarget()) sharedTargetChanged(); if (!state.rotating && now() >= ((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference() }
+void onSelected() { if (usesDeviceSet()) sharedTargetChanged(); if (!state.rotating && now() >= ((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference() }
 BigDecimal clamp(BigDecimal n,Map b) { n.max(b.min as BigDecimal).min(b.max as BigDecimal) }
 BigDecimal quantize(BigDecimal n,Map b) {
     if (n>=b.max) return b.max
@@ -600,7 +586,7 @@ BigDecimal quantize(BigDecimal n,Map b) {
 void rotate(Integer delta,Integer duration,String action) {
     if (!profileEnabled()) return
     if (settings.mode=='universal' && !universalReady()) return
-    if (usesSharedTarget()) { if (state.sharedTargetKey!=sharedKey() || state.exact==null) sharedTargetChanged(); if (!targetsList()) return }
+    if (usesDeviceSet()) { if (state.sharedTargetKey!=sharedKey() || state.exact==null) sharedTargetChanged(); if (!availableForTarget()) return }
     int signed=settings.reverse ? -delta : delta
     if (settings.mode=='relative') { virtualDevice()?.publishValue(signed as BigDecimal,true); return }
     Map b=bounds(); if (!b.valid) return
@@ -636,7 +622,7 @@ void updateValue(BigDecimal value,boolean output,boolean force,boolean circular=
     if (force || previous==null || q!=previous || virtualDevice()?.currentValue('value')==null) virtualDevice()?.publishValue(q,force)
     if (output && direct() && (force || previous==null || q!=previous)) {
         state.pending=q
-        state.pendingTargetKey=usesSharedTarget() ? sharedKey() : null
+        state.pendingTargetKey=usesDeviceSet() ? sharedKey() : null
         if (settings.timing!='final' && !(settings.timing==null && settings.mode in ['blinds','scene'])) queueOutput()
     }
 }
@@ -654,16 +640,16 @@ void finishRotation() {
 void flushOutput() {
     if (state.pending==null) return
     BigDecimal v=state.pending as BigDecimal; String pendingKey=state.pendingTargetKey?.toString(); state.pending=null; state.pendingTargetKey=null
-    if (usesSharedTarget() && (pendingKey!=sharedKey() || !targetsList())) return
+    if (usesDeviceSet() && (pendingKey!=sharedKey() || !availableForTarget())) return
     if (!profileEnabled() || !direct()) return
     state.lastSent=now(); state.ignoreFeedbackUntil=now()+1500L
     if (settings.mode=='scene') {
-        def scene=settings["scene${v.intValue()}"]
+        def scene=sceneDevice(v.intValue())
         if (scene && !scene.deviceNetworkId?.startsWith('htdc-')) { try { scene.on() } catch (Exception ex) { log.warn "HTDC scene ${v} failed" } }
         return
     }
     List outputTargets=targetsList()
-    if (usesSharedTarget() && pendingKey!=sharedKey()) return
+    if (usesDeviceSet() && pendingKey!=sharedKey()) return
     outputTargets.each { t ->
         try {
             switch(settings.mode) {
@@ -689,7 +675,7 @@ void flushOutput() {
 }
 void externalValue(Number n) {
     if (!profileEnabled() || n==null) return
-    if (usesSharedTarget()) { if (state.sharedTargetKey!=sharedKey() || state.exact==null) sharedTargetChanged(); if (!targetsList()) return }
+    if (usesDeviceSet()) { if (state.sharedTargetKey!=sharedKey() || state.exact==null) sharedTargetChanged(); if (!availableForTarget()) return }
     if (settings.mode=='relative') { virtualDevice()?.publishValue(n as BigDecimal,true); return }
     state.rotating=false; unschedule('finishRotation'); unschedule('flushOutput'); state.pending=null
     updateValue(n as BigDecimal,true,true); flushOutput()
