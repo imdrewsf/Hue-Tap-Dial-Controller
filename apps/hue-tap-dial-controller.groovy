@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.5.18 beta
+ * Hue Tap Dial Controller v0.5.19 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -47,10 +47,14 @@ preferences {
     page(name:'copyDialPage')
     page(name:'maintenancePage')
     page(name:'defaultsPage')
+    page(name:'duplicateObjectPage')
+    page(name:'cancelObjectPage')
+    page(name:'removeProfilePage')
+    page(name:'resumeFixedPage')
 }
 
 def mainPage() {
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.18 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.19 beta',install:true,uninstall:true) {
         if (!state.ready || !state.key || state.authorizedHost != settings.bridgeHost?.trim()) {
             section('Connect your Hue Bridge') { bridgeInputs() }
         } else {
@@ -69,14 +73,14 @@ def mainPage() {
         }
         if (state.ready) section('Controller settings') {
             href(name:'functionDefaults',page:'defaultsPage',title:'Function profile defaults',description:'Starting settings for new profiles')
-            href(name:'maintenance',page:'maintenancePage',title:'Reset configuration',description:'Remove configuration while retaining Hue authorization')
+            href(name:'maintenance',page:'maintenancePage',params:[scope:'all'],title:'Reset configuration',description:'Remove configuration while retaining Hue authorization')
         }
         section('App name') { label title:'Name this bridge instance',required:false }
     }
 }
 void bridgeInputs() {
     paragraph 'Pair your Tap Dial with Hue first. HTDC uses its own authorization, independently of CoCoHue.'
-    input 'bridgeHost','text',title:'Hue Bridge IPv4 address',required:true,submitOnChange:true
+    input 'bridgeHost','text',title:'Hue Bridge IPv4 address',required:false,submitOnChange:true
     input 'authorize','button',title:'Authorize (press physical Hue link button first)'
     paragraph(state.notice ?: 'Not yet authorized.')
     if (state.key && state.authorizedHost == settings.bridgeHost?.trim()) {
@@ -95,9 +99,36 @@ def bridgePage() {
         section { href(name:'bridgeBack',page:'mainPage',title:'Back to controller') }
     }
 }
+Map pageContext(String page,params=null) {
+    Map routes=state.editorRoutes ?: [:]
+    Map route=routes[page] ?: [:]
+    if (params instanceof Map && params) {
+        // A new explicit href replaces, rather than merges, the old route.
+        if (params.containsKey('rid') || params.containsKey('scope')) {
+            Map incoming=params.collectEntries { k,v -> [(k.toString()):v?.toString()] }
+            if (page=='duplicateObjectPage' && incoming!=route && incoming.rid && incoming.kind) {
+                clearCreationResults(incoming.rid,['duplicate:'+incoming.kind])
+                clearDuplicateDraft(incoming.rid,incoming.kind)
+            }
+            route=params.collectEntries { k,v -> [(k.toString()):v?.toString()] }
+            routes[page]=route;state.editorRoutes=routes
+        }
+    }
+    if (route.rid && (state.dials ?: [:]).containsKey(route.rid)) {
+        state.editorDial=route.rid
+        if (page!='dialPage') { routes.dialPage=[rid:route.rid];state.editorRoutes=routes }
+    }
+    route
+}
 String uiRid(params) {
-    String rid=params?.rid?.toString()
+    String rid=params?.rid?.toString() ?: state.editorDial?.toString()
     (state.dials ?: [:]).containsKey(rid) ? rid : null
+}
+String controllerAppId() { app.id.toString() }
+String editorList(String kind) { kind=='target'?'deviceSetsPage':kind=='profile'?'profileSetsPage':'functionsPage' }
+String objectLabel(String kind) { kind=='target'?'device set':kind=='profile'?'button layout':'function profile' }
+void rememberListContext(String rid,String page) {
+    pageContext(page,[rid:rid])
 }
 String dialName(String rid) { (state.dials ?: [:])[rid]?.name?.toString() ?: 'Tap Dial' }
 void backToDial(String rid) {
@@ -106,7 +137,7 @@ void backToDial(String rid) {
 }
 def invalidEditor(String pageName) {
     dynamicPage(name:pageName,title:'Configuration not available',nextPage:'mainPage') {
-        section { paragraph 'This dial or set is no longer available. Return to the controller.'; href(name:'back',page:'mainPage',title:'Back to controller') }
+        section { paragraph 'This item is no longer available.'; if (uiRid(null)) backToDial(uiRid(null)); else href(name:'back',page:'mainPage',title:'Back to controller') }
     }
 }
 String htmlText(value) {
@@ -142,6 +173,7 @@ void dialWorkspace(String rid) {
     }
 }
 def dialPage(params=null) {
+    params=pageContext('dialPage',params)
     String rid=uiRid(params)
     if (!rid) return invalidEditor('dialPage')
     dynamicPage(name:'dialPage',title:dialName(rid),nextPage:'mainPage') {
@@ -173,10 +205,13 @@ String profileKindLabel(String kind) {
 }
 List allProfilesFor(String rid) { (childApps ?: []).findAll { it.getDialId()==rid }.sort { it.id as Long } }
 def functionsPage(params=null) {
+    params=pageContext('functionsPage',params)
     String rid=uiRid(params)
     if (!rid) return invalidEditor('functionsPage')
-    ['fixed','dynamic','virtual'].each { kind -> Map all=state.creationResults ?: [:]; all.remove("${rid}:${kind}".toString()); state.creationResults=all }
-    dynamicPage(name:'functionsPage',title:"${dialName(rid)} · Function profiles",nextPage:'mainPage') {
+    ['fixed','dynamic','virtual'].each { clearObjectDraft(rid,it) }
+    clearCreationResults(rid,['duplicate:function']);clearDuplicateDraft(rid,'function')
+    cleanupCancelledProfiles(rid)
+    dynamicPage(name:'functionsPage',title:"${dialName(rid)} · Function profiles",nextPage:'dialPage') {
         section('Create function profiles') {
             paragraph 'A function profile is a combination of a function and its settings. You can create several Dimmer profiles, for example, with different sensitivity, range, acceleration or devices.'
             paragraph 'Choose the kind of profile below. You assign buttons separately after creating profiles.'
@@ -197,10 +232,12 @@ def functionsPage(params=null) {
                 href(name:"newFunction_${kind}",page:'createObjectPage',params:[rid:rid,kind:kind],title:"Add ${profileKindLabel(kind).toLowerCase()}",description:'Begin profile configuration')
             }
         }
-        section('Duplicate a profile') {
-            allProfilesFor(rid).findAll { it.canDuplicate() }.each { pr ->
-                href(name:"copyProfile_${pr.id}",page:'createObjectPage',params:[rid:rid,kind:pr.profileKind(),source:pr.id.toString()],title:"Duplicate ${pr.profileName()}",description:pr.functionTypeLabel())
-            }
+        section('Manage profiles') {
+            if (allProfilesFor(rid).any { it.canDuplicate() })
+                href(name:'duplicateProfiles',page:'duplicateObjectPage',params:[rid:rid,kind:'function'],title:'Duplicate a function profile')
+            if (allProfilesFor(rid))
+                href(name:'deleteProfiles',page:'removeProfilePage',params:[rid:rid],title:'Delete a function profile or unfinished draft')
+            if (state.profileNotice) paragraph state.profileNotice
         }
         List unassigned=(childApps ?: []).findAll { !it.getDialId() }
         if (unassigned && rid==(state.dials ?: [:]).keySet().find { true }?.toString()) section('Unassigned drafts (from earlier versions)') {
@@ -238,7 +275,7 @@ void setupGuideContent(String rid) {
             dynamic:'Reuse the same functions across different devices or rooms',
             sets:'Change button layouts when switching devices',
             advanced:'Advanced setup (show all configuration)'
-        ],defaultValue:'fixed',required:true,submitOnChange:true
+        ],defaultValue:'fixed',required:false,submitOnChange:true
         paragraph 'Your choice only changes this guide. It does not configure the dial, limit its features or lock you into a setup type. You can mix fixed device, dynamic device and virtual profiles, device sets and button layouts on the same dial at any time.'
     }
     if (style=='advanced') dialWorkspace(rid)
@@ -259,9 +296,10 @@ void setupGuideContent(String rid) {
     }
 }
 def setupPage(params=null) {
+    params=pageContext('setupPage',params)
     String rid=uiRid(params)
     if (!rid) return invalidEditor('setupPage')
-    dynamicPage(name:'setupPage',title:"${dialName(rid)} · Setup guide",nextPage:'mainPage') {
+    dynamicPage(name:'setupPage',title:"${dialName(rid)} · Setup guide",nextPage:'dialPage') {
         setupGuideContent(rid)
         section { backToDial(rid) }
     }
@@ -281,10 +319,11 @@ String standardCellText(String rid,String interaction,Integer button) {
 }
 
 def deviceSetsPage(params=null) {
+    params=pageContext('deviceSetsPage',params)
     String rid=uiRid(params)
     if (!rid) return invalidEditor('deviceSetsPage')
-    ['target'].each { kind -> Map all=state.creationResults ?: [:]; all.remove("${rid}:${kind}".toString()); state.creationResults=all }
-    dynamicPage(name:'deviceSetsPage',title:"${dialName(rid)} · Device sets",nextPage:'mainPage') {
+    clearObjectDraft(rid,'target');clearCreationResults(rid,['duplicate:target']);clearDuplicateDraft(rid,'target')
+    dynamicPage(name:'deviceSetsPage',title:"${dialName(rid)} · Device sets",nextPage:'dialPage') {
         section('Device sets') {
             paragraph 'Define one reusable device or group and its synchronization reference. Device sets do not select functions or layouts.'
             targetSlots(rid).each { slot ->
@@ -294,39 +333,50 @@ def deviceSetsPage(params=null) {
             }
             if (targetSlots(rid).size()<16) href(name:'newTarget',page:'createObjectPage',params:[rid:rid,kind:'target'],title:'Add device set')
             else paragraph '16 device sets are configured.'
+            if (targetSlots(rid) && targetSlots(rid).size()<16) href(name:'duplicateTargetList',page:'duplicateObjectPage',params:[rid:rid,kind:'target'],title:'Duplicate a device set')
             if (state.configNotice) paragraph state.configNotice
         }
         section { backToDial(rid) }
     }
 }
 def deviceSetPage(params=null) {
+    params=pageContext('deviceSetPage',params)
     String rid=uiRid(params); String slot=params?.slot?.toString()
     if (!rid || !targetSlots(rid).contains(slot)) return invalidEditor('deviceSetPage')
+    rememberListContext(rid,'deviceSetsPage')
+    clearCreationResults(rid,['duplicate:target'])
     String k="${rid}_${slot}"
-    dynamicPage(name:'deviceSetPage',title:"${dialName(rid)} · ${targetLabel(rid,slot)}",nextPage:'mainPage') {
+    dynamicPage(name:'deviceSetPage',title:"${dialName(rid)} · ${targetLabel(rid,slot)}",nextPage:'deviceSetsPage') {
         section('Devices') {
             input "targetName_${k}",'text',title:'Device set name',required:false,submitOnChange:true
-            input targetSettingKey(rid,slot),'capability.*',title:'Devices in this set',multiple:true,required:false,submitOnChange:true,showFilter:true
+            deviceAuthorizationInput()
+            deviceMembershipInput(memberKey(rid,slot),memberIds(rid,slot))
             List devices=slotDevices(rid,slot)
+            List unavailable=memberIds(rid,slot).findAll { !availableDeviceChoices().containsKey(it) }
+            if (unavailable) paragraph 'Some members are no longer authorized. Re-select those devices above to restore them.'
             if (devices) {
                 Map refs=['__auto__':'Automatic (first compatible device)']
                 devices.each { t -> refs[t.id.toString()]=t.displayName }
-                input targetReferenceSettingKey(rid,slot),'enum',title:'Synchronization reference',options:refs,defaultValue:'__auto__',required:false,submitOnChange:true
+                String refKey=targetReferenceSettingKey(rid,slot)
+                String oldRef=(settings[refKey] ?: (state.deviceReferenceDefaults ?: [:])[refKey])?.toString()
+                if (oldRef && !refs.containsKey(oldRef)) refs[oldRef]='Unavailable reference (automatic fallback)'
+                input targetReferenceSettingKey(rid,slot),'enum',title:'Synchronization reference',options:refs,defaultValue:targetReferenceId(rid,slot) ?: '__auto__',required:false,submitOnChange:true
 
             } else paragraph 'Choose at least one device before this set can be selected.'
         }
         section('Manage device set') {
-            href(name:'duplicateTarget',page:'createObjectPage',params:[rid:rid,kind:'target',source:slot],title:'Duplicate this device set')
+            href(name:'duplicateTarget',page:'duplicateObjectPage',params:[rid:rid,kind:'target',source:slot],title:'Duplicate this device set')
             href(name:'removeTarget',page:'removeSetPage',params:[rid:rid,slot:slot,kind:'target'],title:'Remove this device set')
         }
         section { href(name:'backTargets',page:'deviceSetsPage',params:[rid:rid],title:'Back to Device sets') }
     }
 }
 def profileSetsPage(params=null) {
+    params=pageContext('profileSetsPage',params)
     String rid=uiRid(params)
     if (!rid) return invalidEditor('profileSetsPage')
-    ['profile'].each { kind -> Map all=state.creationResults ?: [:]; all.remove("${rid}:${kind}".toString()); state.creationResults=all }
-    dynamicPage(name:'profileSetsPage',title:"${dialName(rid)} · Button layouts",nextPage:'mainPage') {
+    clearObjectDraft(rid,'profile');clearCreationResults(rid,['duplicate:profile']);clearDuplicateDraft(rid,'profile')
+    dynamicPage(name:'profileSetsPage',title:"${dialName(rid)} · Button layouts",nextPage:'dialPage') {
         section('Default buttons') {
             paragraph 'Start here. A button layout defines button actions, default devices and functions, retention and inactivity behavior. Each interaction can select a function, devices, a layout or a combination. All layouts use the same function profiles.'
             href(name:'mainLayout',page:'profileSetPage',params:[rid:rid,slot:'__global__'],title:'Default buttons',description:'Normal starting layout. Assign your usual actions here.')
@@ -335,13 +385,14 @@ def profileSetsPage(params=null) {
             paragraph 'Use presets to change the button actions when switching between lighting, speakers, blinds or other uses. A preset can keep or replace individual actions from the Default buttons. You do not need additional layouts just to switch devices.'
             profileSetSlots(rid).each { slot ->
                 String target=layoutTarget(rid,slot)
-                String requested=settings["layoutTarget_${rid}_${slot}"]?.toString()
-                String detail=target ? "Selects ${targetLabel(rid,target)} when loaded directly".toString() : ((requested && requested!='__keep__') ? 'Assigned device set unavailable' : 'Keeps current devices when loaded directly')
+                String requested=settings["layoutTarget_${rid}_${slot}".toString()]?.toString()
+                String detail=target ? (layoutDeviceLocked(rid,slot)?"Locked to ${targetLabel(rid,target)}":"Selects ${targetLabel(rid,target)} when loaded directly").toString() : ((requested && requested!='__keep__') ? 'Assigned device set unavailable' : 'Keeps current devices when loaded directly')
                 href(name:"set_${slot}",page:'profileSetPage',params:[rid:rid,slot:slot],title:profileSetLabel(rid,slot),
                     description:detail)
             }
             if (profileSetSlots(rid).size()<16) href(name:'newLayout',page:'createObjectPage',params:[rid:rid,kind:'profile'],title:'Add button layout')
             else paragraph '16 additional layouts are configured.'
+            if (profileSetSlots(rid).size()<16) href(name:'duplicateLayoutList',page:'duplicateObjectPage',params:[rid:rid,kind:'profile'],title:'Duplicate a button layout')
             if (state.configNotice) paragraph state.configNotice
         }
         section { backToDial(rid) }
@@ -385,34 +436,32 @@ String layoutAction(String rid,String slot,String interaction,Integer button) {
     if (newLayout(rid,slot)) return '__main__'
     legacyButtonCell(rid,slot,interaction,button)!='—' ? '__legacy__' : '__main__'
 }
+boolean layoutDeviceLocked(String rid,String slot) { def target=settings["layoutTarget_${rid}_${slot}".toString()];target && target!='__keep__' && settings["layoutLockDevice_${rid}_${slot}".toString()]==true }
 String layoutTarget(String rid,String slot) {
     if (!validLayout(rid,slot)) return null
-    String target=settings["layoutTarget_${rid}_${slot}"]?.toString()
+    String target=settings["layoutTarget_${rid}_${slot}".toString()]?.toString()
     targetOptions(rid).containsKey(target) ? target : null
 }
 Map layoutActionOptions(String rid,String slot,String interaction,Integer button) {
     Map choices=['__none__':'No action','__clear__':'Clear active function (lock rotary)']
+    if (targetOptions(rid)) { choices['__pair__']='Select device set AND load button layout'; choices['__temporaryPair__']='Select device set AND temporarily load button layout' }
     if (slot!='__global__') choices['__main__']='Unconfigured (inherit Default buttons)'
     choices['__legacy__']='Keep previous assignment (existing setup)'
     profilesFor(rid).each { pr -> choices["function:${pr.id}".toString()]="Function: ${profileOption(pr)}".toString() }
-    if (profilesFor(rid).size()>1 || layoutAction(rid,slot,interaction,button)=='__compatible__') choices['__compatible__']='Function: first compatible from a list'
+    if (profilesFor(rid).size()>1 || layoutAction(rid,slot,interaction,button)=='__compatible__') choices['__compatible__']='Function: choose based on device compatibility (advanced)'
     targetOptions(rid).each { id,name -> choices["device:${id}".toString()]="Select devices: ${name}".toString() }
     profileSetOptions(rid).each { id,name -> choices["layout:${id}".toString()]="Load layout: ${name}".toString() }
     profileSetOptions(rid).each { id,name -> if (id!=slot) choices["temporary:${id}".toString()]="Temporarily load layout: ${name}".toString() }
-    if (targetOptions(rid)) {
-        choices['__pair__']='Select device set and button layout'
-        choices['__temporaryPair__']='Select devices and temporarily load layout'
-    }
     choices
 }
 Integer temporarySeconds(String rid,String slot,String interaction,Integer button) {
-    Math.max(1,Math.min(86400,(settings["temporarySeconds_${rid}_${slot}_${interaction}_${button}"] ?: 15) as Integer))
+    Math.max(1,Math.min(86400,(settings["temporarySeconds_${rid}_${slot}_${interaction}_${button}".toString()] ?: 15) as Integer))
 }
 String pairTargetKey(String rid,String slot,String interaction,Integer button) { "pairTarget_${rid}_${slot}_${interaction}_${button}".toString() }
 String pairLayoutKey(String rid,String slot,String interaction,Integer button) { "pairLayout_${rid}_${slot}_${interaction}_${button}".toString() }
 String pairTarget(String rid,String slot,String interaction,Integer button) { settings[pairTargetKey(rid,slot,interaction,button)]?.toString() }
 String pairLayout(String rid,String slot,String interaction,Integer button) { settings[pairLayoutKey(rid,slot,interaction,button)]?.toString() }
-boolean validPair(String rid,String target,String layout) { targetOptions(rid).containsKey(target) && validLayout(rid,layout) }
+boolean validPair(String rid,String target,String layout) { targetOptions(rid).containsKey(target) && validLayout(rid,layout) && (!layoutDeviceLocked(rid,layout) || layoutTarget(rid,layout)==target) }
 String layoutActionText(String rid,String slot,String interaction,Integer button,boolean inherited=false) {
     String choice=layoutAction(rid,slot,interaction,button)
     if (choice=='__main__') {
@@ -444,7 +493,7 @@ String layoutActionText(String rid,String slot,String interaction,Integer button
         String dest=choice.substring(7)
         if (!validLayout(rid,dest)) return 'Unavailable layout'
         String target=layoutTarget(rid,dest)
-        String requested=settings["layoutTarget_${rid}_${dest}"]?.toString()
+        String requested=settings["layoutTarget_${rid}_${dest}".toString()]?.toString()
         if (requested && requested!='__keep__' && !target) return "Layout: ${profileSetLabel(rid,dest)} (default device set unavailable)".toString()
         return "Layout: ${profileSetLabel(rid,dest)}"+(target?" + devices: ${targetLabel(rid,target)}":'')
     }
@@ -456,11 +505,15 @@ String setMatrix(String rid,String slot) {
     })
 }
 def profileSetPage(params=null) {
+    params=pageContext('profileSetPage',params)
     String rid=uiRid(params); String slot=params?.slot?.toString()
     if (!rid || !validLayout(rid,slot)) return invalidEditor('profileSetPage')
+    rememberListContext(rid,'profileSetsPage')
+    clearCreationResults(rid,['duplicate:profile'])
     String k="${rid}_${slot}"
     boolean main=slot=='__global__'
-    dynamicPage(name:'profileSetPage',title:"${dialName(rid)} · ${profileSetLabel(rid,slot)}",nextPage:'mainPage') {
+    dynamicPage(name:'profileSetPage',title:"${dialName(rid)} · ${profileSetLabel(rid,slot)}",nextPage:'profileSetsPage') {
+        section { href(name:'backSetsTop',page:'profileSetsPage',params:[rid:rid],title:'Back to Button layouts') }
         if (!main) section('Layout name') { input "profileSetName_${k}",'text',title:'Button layout name',required:false,submitOnChange:true }
         section('Button actions') {
             paragraph(main ? 'Assign the interactions used by unconfigured buttons in other layouts.' : 'Unconfigured interactions inherit Default buttons. No action explicitly blocks inheritance.')
@@ -473,38 +526,40 @@ def profileSetPage(params=null) {
         }
         section('Device set on layout load') {
             Map choices=['__keep__':'Keep current device set']+targetOptions(rid)
-            String saved=settings["layoutTarget_${k}"]?.toString()
+            String saved=settings["layoutTarget_${k}".toString()]?.toString()
             if (saved && !choices.containsKey(saved)) choices[saved]='Unavailable device set (blocks direct layout selection)'
             input "layoutTarget_${k}",'enum',title:'When loaded directly, select',options:choices,defaultValue:'__keep__',required:false,submitOnChange:true
-            paragraph 'Automatically selects these devices only when a compatible dynamic function can activate. An explicit paired device/layout action takes precedence.'
+            if (layoutTarget(rid,slot)) input "layoutLockDevice_${k}".toString(),'bool',title:'Lock this layout to this device set',defaultValue:false,required:false,submitOnChange:true
+            paragraph 'A locked layout selects its device set on load, even without a function. Device-only actions cannot change it. Leaving the layout releases the lock. Fixed profiles can still control their own sets.'
         }
         section('Function selection and retention') {
             Map defaults=['__none__':'None (require function selection)']
-            profilesFor(rid).findAll { mappedProfileIds(rid,slot).contains(it.id.toString()) && (!layoutTarget(rid,slot) || compatibleWithSet(it,layoutTarget(rid,slot))) }.each { pr -> defaults[pr.id.toString()]=profileOption(pr) }
-            String saved=settings["layoutLoadFunction_${k}"]?.toString()
+            profilesFor(rid).findAll { !layoutTarget(rid,slot) || compatibleWithSet(it,layoutTarget(rid,slot)) }.each { pr -> defaults[pr.id.toString()]=profileOption(pr) }
+            String saved=settings["layoutLoadFunction_${k}".toString()]?.toString()
             if (saved && !defaults.containsKey(saved)) defaults[saved]="Unavailable profile #${saved}"
-            input "layoutLoadFunction_${k}",'enum',title:'Default function on layout load',options:defaults,defaultValue:'__none__',required:true,submitOnChange:true
-            input "retainDevice_${k}",'bool',title:'Retain compatible function when devices change',defaultValue:false
-            input "retainLayout_${k}",'bool',title:'Retain function at the same button interaction',defaultValue:false
-            paragraph 'When both selections change, both retention options must be enabled. Otherwise use a compatible mapped default function, or wait for selection.'
+            input "layoutLoadFunction_${k}",'enum',title:'Activate this function when loading the layout',options:defaults,defaultValue:'__none__',required:false,submitOnChange:true
+            input "retainDevice_${k}",'bool',title:'Retain compatible function when devices change',defaultValue:false,submitOnChange:true
+            input "retainLayout_${k}",'bool',title:'Retain function at the same button interaction',defaultValue:false,submitOnChange:true
+            paragraph 'The starting function does not need a button assignment. A compatible retained function takes precedence when retention is enabled. Otherwise the starting function takes over. If neither is available, the dial waits.'
         }
         section('Inactivity action') {
             Map choices=timeoutOptions(rid)
             String action=layoutIdleAction(rid,slot)
             if (!choices.containsKey(action)) choices[action]='Unavailable action (no action)'
-            input "layoutIdleAction_${k}",'enum',title:'After rotary inactivity',options:choices,defaultValue:'__none__',required:true,submitOnChange:true
-            if (action!='__none__') input "layoutIdleSeconds_${k}",'number',title:'Inactivity timeout (seconds)',range:'1..86400',defaultValue:15,required:true
-            if (action=='__compatible__') input "idleCompatible_${k}",'enum',title:'Functions to consider (first compatible by profile ID)',options:profilesFor(rid).collectEntries { [(it.id.toString()):profileOption(it)] },multiple:true,required:true,submitOnChange:true
+            input "layoutIdleAction_${k}",'enum',title:'After rotary inactivity',options:choices,defaultValue:'__none__',required:false,submitOnChange:true
+            if (action!='__none__') input "layoutIdleSeconds_${k}",'number',title:'Inactivity timeout (seconds)',range:'1..86400',defaultValue:15,required:false,submitOnChange:true
+            if (action=='__compatible__') input "idleCompatible_${k}",'enum',title:'Candidate functions (earliest created compatible profile wins)',options:profilesFor(rid).collectEntries { [(it.id.toString()):profileOption(it)] },multiple:true,required:false,submitOnChange:true
             if (action=='__pair__') {
-                input "idleTarget_${k}",'enum',title:'Device set to select',options:targetOptions(rid),required:true,submitOnChange:true
-                input "idleLayout_${k}",'enum',title:'Button layout to load',options:profileSetOptions(rid),required:true,submitOnChange:true
+                input "idleTarget_${k}",'enum',title:'Device set to select',options:targetOptions(rid),required:false,submitOnChange:true
+                input "idleLayout_${k}",'enum',title:'Button layout to load',options:profileSetOptions(rid),required:false,submitOnChange:true
             }
             paragraph 'The action runs once after inactivity. A temporary activation overrides this timer for that visit.'
         }
         section {
             href(name:'backSets',page:'profileSetsPage',params:[rid:rid],title:'Back to Button layouts')
-            href(name:'copyLayout',page:'createObjectPage',params:[rid:rid,kind:'profile',source:slot],title:'Duplicate this button layout')
+            href(name:'copyLayout',page:'duplicateObjectPage',params:[rid:rid,kind:'profile',source:slot],title:'Duplicate this button layout')
             if (!main) href(name:'removeProfileSet',page:'removeSetPage',params:[rid:rid,slot:slot,kind:'profile'],title:'Remove this button layout')
+            else href(name:'clearDefaultButtons',page:'removeSetPage',params:[rid:rid,slot:'__global__',kind:'profile'],title:'Clear Default buttons')
         }
     }
 }
@@ -538,7 +593,7 @@ Map actionPreview(String rid,String slot,String interaction,Integer button) {
         String dest=action.substring(10); assigned=validLayout(rid,dest) && dest!=slot; if (assigned) next=dest
     } else if (action.startsWith('layout:')) {
         String dest=action.substring(7)
-        String requested=settings["layoutTarget_${rid}_${dest}"]?.toString()
+        String requested=settings["layoutTarget_${rid}_${dest}".toString()]?.toString()
         assigned=validLayout(rid,dest)
         if (assigned) next=dest
     } else if (action.startsWith('function:')) {
@@ -585,9 +640,13 @@ String assignmentReview(String rid,String slot,Integer button) {
     warnings ? 'Possible timing overlap (separate events from one physical interaction):\n'+warnings.join('\n') : 'No overlapping configured actions found in the usual press, hold and double-tap sequences.'
 }
 def mappingPage(params=null) {
+    params=pageContext('mappingPage',params)
     String rid=uiRid(params); String slot=params?.slot?.toString(); String interaction=params?.gesture?.toString()
     if (!rid || !validLayout(rid,slot) || !uiGestures().contains(interaction)) return invalidEditor('mappingPage')
-    dynamicPage(name:'mappingPage',title:"${profileSetLabel(rid,slot)} · ${gestureTitle(interaction)}",nextPage:'mainPage') {
+    pageContext('profileSetPage',[rid:rid,slot:slot])
+    rememberListContext(rid,'profileSetsPage')
+    dynamicPage(name:'mappingPage',title:"${profileSetLabel(rid,slot)} · ${gestureTitle(interaction)}",nextPage:'profileSetPage') {
+        section { href(name:'backSetTop',page:'profileSetPage',params:[rid:rid,slot:slot],title:"Back to ${profileSetLabel(rid,slot)}") }
         (1..4).each { n ->
             section("Button ${n}") {
                 String effective=layoutAction(rid,slot,interaction,n)
@@ -597,19 +656,21 @@ def mappingPage(params=null) {
                 paragraph "Current assignment: ${mappingStatus(rid,slot,interaction,n)}"
                 List elsewhere=profileSetOptions(rid).keySet().findAll { other -> other!=slot && actionPreview(rid,other.toString(),interaction,n).assigned }.collect { other -> "${profileSetLabel(rid,other.toString())}: ${layoutActionText(rid,other.toString(),interaction,n)}".toString() }
 
-                input layoutActionKey(rid,slot,interaction,n),'enum',title:'Action (replaces the assignment above)',options:choices,defaultValue:effective,required:true,submitOnChange:true
+                input layoutActionKey(rid,slot,interaction,n),'enum',title:'Action (replaces the assignment above)',options:choices,defaultValue:effective,required:false,submitOnChange:true
                 if (timingWarnings(rid,slot,n)) paragraph assignmentReview(rid,slot,n)
                 if (effective in ['__pair__','__temporaryPair__']) {
-                    input pairTargetKey(rid,slot,interaction,n),'enum',title:'Device set to select',options:targetOptions(rid),required:true,submitOnChange:true
-                    input pairLayoutKey(rid,slot,interaction,n),'enum',title:'Button layout to load',options:profileSetOptions(rid),required:true,submitOnChange:true
+                    input pairTargetKey(rid,slot,interaction,n),'enum',title:'Device set to select',options:targetOptions(rid),required:false,submitOnChange:true
+                    input pairLayoutKey(rid,slot,interaction,n),'enum',title:'Button layout to load',options:profileSetOptions(rid),required:false,submitOnChange:true
+                    if (!validPair(rid,pairTarget(rid,slot,interaction,n),pairLayout(rid,slot,interaction,n))) paragraph 'Choose both destinations. A locked destination must use its assigned device set.'
                 }
                 if (effective.startsWith('temporary:') || effective=='__temporaryPair__') {
-                    input "temporarySeconds_${rid}_${slot}_${interaction}_${n}",'number',title:'Return after inactivity (seconds)',range:'1..86400',defaultValue:15,required:true
+                    input "temporarySeconds_${rid}_${slot}_${interaction}_${n}",'number',title:'Return after inactivity (seconds)',range:'1..86400',defaultValue:15,required:false,submitOnChange:true
                 }
                 if (effective=='__compatible__') {
+                    paragraph 'Use this advanced action to reuse a button across device types. For example, select Dimmer and Volume; HTDC chooses whichever works with the selected device set. If several work, the earliest created wins. Fixed or virtual profiles may always qualify.'
                     Map profiles=profilesFor(rid).collectEntries { pr -> [(pr.id.toString()):profileOption(pr)] }
                     layoutCompatibleIds(rid,slot,interaction,n).each { id -> if (!profiles.containsKey(id)) profiles[id]=profileNameFor(rid,id) }
-                    input layoutCompatibleKey(rid,slot,interaction,n),'enum',title:'Functions to consider (first compatible by profile ID)',options:profiles,multiple:true,required:false,submitOnChange:true
+                    input layoutCompatibleKey(rid,slot,interaction,n),'enum',title:'Candidate functions (earliest created compatible profile wins)',options:profiles,multiple:true,required:false,submitOnChange:true
                 }
             }
         }
@@ -643,9 +704,10 @@ String legacyButtonCell(String rid,String preview,String gesture,Integer button)
 }
 String buttonCell(String rid,String preview,String interaction,Integer button) { layoutActionText(rid,preview,interaction,button) }
 def buttonMapPage(params=null) {
+    params=pageContext('buttonMapPage',params)
     String rid=uiRid(params)
     if (!rid) return invalidEditor('buttonMapPage')
-    dynamicPage(name:'buttonMapPage',title:"${dialName(rid)} · Review button actions",nextPage:'mainPage') {
+    dynamicPage(name:'buttonMapPage',title:"${dialName(rid)} · Review button actions",nextPage:'dialPage') {
         section('Preview a button layout') {
             Map choices=['__active__':'Current button layout']+profileSetOptions(rid)
             String key="uiPreviewSet_${rid}"
@@ -662,15 +724,16 @@ def buttonMapPage(params=null) {
     }
 }
 def dialBehaviorPage(params=null) {
+    params=pageContext('dialBehaviorPage',params)
     String rid=uiRid(params)
     if (!rid) return invalidEditor('dialBehaviorPage')
-    dynamicPage(name:'dialBehaviorPage',title:"${dialName(rid)} · Dial behavior",nextPage:'mainPage') {
+    dynamicPage(name:'dialBehaviorPage',title:"${dialName(rid)} · Dial behavior",nextPage:'dialPage') {
         section('Default selections') {
-            if (profileSetSlots(rid)) input "defaultProfileSet_${rid}",'enum',title:'Starting button layout',options:profileSetOptions(rid),defaultValue:'__global__',required:true,submitOnChange:true
+            if (profileSetSlots(rid)) input "defaultProfileSet_${rid}",'enum',title:'Starting button layout',options:profileSetOptions(rid),defaultValue:'__global__',required:false,submitOnChange:true
             paragraph 'Default function, retention and inactivity are configured in each button layout, including Default buttons.'
         }
         section('Button timing') {
-            input "doubleMs_${rid}",'number',title:'Double-tap recognition window (ms)',range:'200..2000',defaultValue:750,required:true
+            input "doubleMs_${rid}",'number',title:'Double-tap recognition window (ms)',range:'200..2000',defaultValue:750,required:false,submitOnChange:true
             paragraph 'Turning the dial after a short release commits a pending single push immediately.'
         }
         section('Status') {
@@ -685,14 +748,26 @@ def dialBehaviorPage(params=null) {
     }
 }
 def removeSetPage(params=null) {
+    params=pageContext('removeSetPage',params)
     String rid=uiRid(params); String slot=params?.slot?.toString(); String kind=params?.kind?.toString()
     if (!rid || !(kind in ['target','profile'])) return invalidEditor('removeSetPage')
+    rememberListContext(rid,editorList(kind))
+    if (kind=='profile' && slot=='__global__') {
+        return dynamicPage(name:'removeSetPage',title:'Clear Default buttons?',nextPage:'profileSetsPage') {
+            section {
+                paragraph 'Clears all Default buttons actions, defaults and inactivity settings. Other layouts keep their explicit assignments. Inherited actions become No action.'
+                input "clearDefaultButtons_${rid}",'button',title:'Confirm clear Default buttons',submitOnChange:true
+                if (state.configNotice) paragraph state.configNotice
+                href(name:'back',page:'profileSetsPage',params:[rid:rid],title:'Back to Button layouts')
+            }
+        }
+    }
     if (!configuredSlots(rid,kind).contains(slot)) {
-        return dynamicPage(name:'removeSetPage',title:'Set removed',nextPage:'mainPage') {
+        return dynamicPage(name:'removeSetPage',title:'Set removed',nextPage:editorList(kind)) {
             section { paragraph(state.configNotice ?: 'This set is no longer available.'); href(name:'backList',page:kind=='target'?'deviceSetsPage':'profileSetsPage',params:[rid:rid],title:'Back to sets') }
         }
     }
-    dynamicPage(name:'removeSetPage',title:"Remove ${setLabel(rid,kind,slot)}?",nextPage:'mainPage') {
+    dynamicPage(name:'removeSetPage',title:"Remove ${setLabel(rid,kind,slot)}?",nextPage:editorList(kind)) {
         section('Confirm removal') {
             paragraph 'This removes the set, not the individual function profiles or Hubitat devices. Its ID will not be reused. Review any automations that refer to this set.'
             input "remove_${kind}_${rid}_${slot}",'button',title:'Confirm remove set',submitOnChange:true
@@ -719,6 +794,21 @@ Map connectionConfig() {
      enabled: settings.enabled != false, debug: settings.debugLogging == true]
 }
 def appButtonHandler(String name) {
+    if (name.startsWith('clearDefaultButtons_')) {
+        String rid=name.substring('clearDefaultButtons_'.length())
+        clearDefaultButtons(rid);return
+    }
+    if (name.startsWith('duplicateObject_')) {
+        List parts=name.split('_',3).toList()
+        if (parts.size()==3) duplicateObject(parts[2],parts[1])
+        return
+    }
+    if (name.startsWith('removeFunction_')) {
+        String rid=name.substring('removeFunction_'.length())
+        String id=settings["removeProfileChoice_${rid}".toString()]?.toString()
+        if (id && removeFunctionProfile(rid,id)) app.removeSetting("removeProfileChoice_${rid}".toString())
+        return
+    }
     if (name=='restoreDials') { state.excludedDials=[];discoverDials();return }
     if (name=='resetAllConfig') { resetControllerConfiguration();return }
     if (name.startsWith('deleteDial_')) { removeDialConfiguration(name.substring(11),true);return }
@@ -761,7 +851,7 @@ def appButtonHandler(String name) {
 }
 String profileOption(pr) { "${pr.profileName()} · ${pr.functionTypeLabel()} · ${profileKindLabel(pr.profileKind())} [#${pr.id}]".toString() }
 void duplicateProfile(String rid=null) {
-    String sourceId=(rid ? settings["duplicateSource_${rid}"] : settings.duplicateSource)?.toString()
+    String sourceId=(rid ? settings["duplicateSource_${rid}".toString()] : settings.duplicateSource)?.toString()
     def source = (childApps ?: []).find { it.id.toString()==sourceId && (!rid || it.getDialId()==rid) }
     if (!source || !source.canDuplicate()) { state.copyNotice = 'Select an existing configured profile to duplicate.'; return }
     def copy = null
@@ -852,14 +942,14 @@ Map timeoutOptions(String rid) {
     targetOptions(rid).each { id,name -> choices["device:${id}".toString()]="Select devices: ${name}".toString() }
     profileSetOptions(rid).each { id,name -> choices["layout:${id}".toString()]="Load layout: ${name}".toString() }
     if (targetOptions(rid)) choices['__pair__']='Select device set and button layout'
-    if (profilesFor(rid)) choices['__compatible__']='Select first compatible function from a list'
+    if (profilesFor(rid)) choices['__compatible__']='Choose function based on device compatibility (advanced)'
     choices
 }
-String layoutIdleAction(String rid,String slot) { settings["layoutIdleAction_${rid}_${slot}"]?.toString() ?: '__none__' }
-Integer layoutIdleSeconds(String rid,String slot) { Math.max(1,Math.min(86400,(settings["layoutIdleSeconds_${rid}_${slot}"] ?: 15) as Integer)) }
-Integer doubleWindow(String rid) { Math.max(200, Math.min(2000, (settings["doubleMs_${rid}"] ?: 750) as Integer)) }
+String layoutIdleAction(String rid,String slot) { settings["layoutIdleAction_${rid}_${slot}".toString()]?.toString() ?: '__none__' }
+Integer layoutIdleSeconds(String rid,String slot) { Math.max(1,Math.min(86400,(settings["layoutIdleSeconds_${rid}_${slot}".toString()] ?: 15) as Integer)) }
+Integer doubleWindow(String rid) { Math.max(200, Math.min(2000, (settings["doubleMs_${rid}".toString()] ?: 750) as Integer)) }
 def defaultForProfileSet(String rid,String slot) {
-    String id=settings["layoutLoadFunction_${rid}_${slot}"]?.toString()
+    String id=settings["layoutLoadFunction_${rid}_${slot}".toString()]?.toString()
     if (!id || id=='__none__') return null
     eligibleDefault(rid,slot,selectedTarget(rid))
 }
@@ -908,7 +998,7 @@ void refreshActive(String rid) {
 }
 Map layoutTimerPolicy(String rid,String slot) {
     [layout:slot,visit:temporaryVisit(rid),action:layoutIdleAction(rid,slot),seconds:layoutIdleSeconds(rid,slot),
-        target:settings["idleTarget_${rid}_${slot}"]?.toString(),destination:settings["idleLayout_${rid}_${slot}"]?.toString(),candidates:settings["idleCompatible_${rid}_${slot}"]?.toString()]
+        target:settings["idleTarget_${rid}_${slot}".toString()]?.toString(),destination:settings["idleLayout_${rid}_${slot}".toString()]?.toString(),candidates:settings["idleCompatible_${rid}_${slot}".toString()]?.toString()]
 }
 void rememberTimerPolicy(String rid) {
     Map saved=state.dialPolicies ?: [:]
@@ -943,6 +1033,18 @@ List configuredSlots(String rid,String kind) {
     Map record=records[configSlotKey(rid,kind)]
     record!=null ? (record.slots ?: []).collect { it.toString() } : legacySlots(rid,kind)
 }
+void clearDefaultButtons(String rid) {
+    if (!(state.dials ?: [:]).containsKey(rid)) return
+    String slot='__global__'
+    uiGestures().each { g -> (1..4).each { n ->
+        app.updateSetting(layoutActionKey(rid,slot,g,n as Integer),[type:'enum',value:'__none__'])
+    } }
+    ['layoutTarget','layoutLockDevice','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible'].each { key ->
+        app.removeSetting("${key}_${rid}_${slot}".toString())
+    }
+    if (selectedProfileSet(rid)==slot) changeSelection(rid,selectedTarget(rid),slot,true,true,false,true)
+    state.configNotice='Default buttons cleared.'
+}
 void addConfiguredSet(String rid,String kind) { allocateConfiguredSet(rid,kind) }
 String allocateConfiguredSet(String rid,String kind) {
     if (!(state.dials ?: [:]).containsKey(rid) || !(kind in ['target','profile'])) return null
@@ -952,7 +1054,7 @@ String allocateConfiguredSet(String rid,String kind) {
     String key=configSlotKey(rid,kind)
     String oldCount=kind=='target'?"targetCount_${rid}":"profileSetCount_${rid}"
     String stem=kind=='target'?'targetName_':'profileSetName_'
-    boolean legacy=slots || settings[oldCount]!=null || (1..16).any { settings["${stem}${rid}_${it}"]!=null }
+    boolean legacy=slots || settings[oldCount]!=null || (1..16).any { settings["${stem}${rid}_${it}".toString()]!=null }
     Map record=all[key] ?: [slots:slots,next:(legacy?17:1)] // never recycle dormant legacy IDs
     int next=Math.max(1,(record.next ?: 17) as Integer)
     String slot=next.toString()
@@ -994,41 +1096,88 @@ void removeConfiguredSet(String rid,String kind,String slot) {
     }
 }
 List targetSlots(String rid) { configuredSlots(rid,'target') }
-String targetLabel(String rid,String slot) { settings["targetName_${rid}_${slot}"]?.toString()?.trim() ?: "Device set ${slot}".toString() }
+String targetLabel(String rid,String slot) { settings["targetName_${rid}_${slot}".toString()]?.toString()?.trim() ?: "Device set ${slot}".toString() }
 // Preserve exactly the previous selection field for upgraded sensor-category
 // slots; both legacy keys now use an unrestricted picker. Never merge dormant
 // selections from the other old category, which may contain stale devices.
 String targetSettingKey(String rid,String slot) {
     String k="${rid}_${slot}"
     List legacy = state.legacySensorTargetKeys ?: []
-    if (settings["targetPicker_${k}"]=='sensor' && !legacy.contains(k)) {
+    if (settings["targetPicker_${k}".toString()]=='sensor' && !legacy.contains(k)) {
         legacy << k; state.legacySensorTargetKeys=legacy
     }
     legacy.contains(k) ? "targetSensors_${k}".toString() : "targetDevices_${k}".toString()
 }
+List physicalDevices(value) {
+    List items=value instanceof Collection ? value.toList() : (value ? [value] : [])
+    items.findAll { item -> try { item && item.id!=null && !item.deviceNetworkId?.startsWith('htdc-') } catch (Exception ignored) { false } }.unique { it.id.toString() }
+}
+List authorizedSetDevices() {
+    List all=physicalDevices(settings.htdcAuthorizedDevices)
+    // Legacy device permissions stay in their original native settings, even
+    // after removing a set, until controller reset. This preserves copies.
+    settings.keySet().collect { it.toString() }.findAll { it.startsWith('targetDevices_') || it.startsWith('targetSensors_') }.each { key ->
+        all.addAll(physicalDevices(settings[key]))
+    }
+    all.unique { it.id.toString() }
+}
+Map availableDeviceChoices() { authorizedSetDevices().collectEntries { [(it.id.toString()):it.displayName] } }
+String memberKey(String rid,String slot) { "targetMembers_${rid}_${slot}".toString() }
+List choiceIds(value) {
+    (value instanceof Collection?value.toList():(value!=null?[value]:[])).collect { it.toString() }.findAll { it!='__empty__' }.unique()
+}
+List memberIds(String rid,String slot) {
+    String key=memberKey(rid,slot)
+    if (settings[key]!=null) return choiceIds(settings[key])
+    Map stored=state.deviceMembership ?: [:]
+    if (stored.containsKey(key)) return choiceIds(stored[key])
+    physicalDevices(settings[targetSettingKey(rid,slot)]).collect { it.id.toString() }
+}
 List slotDevices(String rid,String slot) {
     if (!targetSlots(rid).contains(slot)) return []
-    def selected=settings[targetSettingKey(rid,slot)]
-    (selected ?: []).findAll { it && !it.deviceNetworkId?.startsWith('htdc-') }.unique { it.id.toString() }
+    List ids=memberIds(rid,slot)
+    authorizedSetDevices().findAll { ids.contains(it.id.toString()) }
+}
+void rememberSetMembers(String rid,String slot,List ids) {
+    String key=memberKey(rid,slot)
+    Map saved=state.deviceMembership ?: [:]
+    saved[key]=ids;state.deviceMembership=saved
+    try { app.updateSetting(key,[type:'enum',value:ids ?: ['__empty__']]) } catch(Exception ex) { log.warn 'HTDC: native membership preference could not be seeded; using stored member IDs.' }
+}
+void deviceAuthorizationInput() {
+    input 'htdcAuthorizedDevices','capability.*',title:'Make additional Hubitat devices available to all sets',multiple:true,required:false,submitOnChange:true,showFilter:true
+    paragraph 'Keep devices selected here while any set uses them. Below, choose only the devices belonging to this set. Select No devices to intentionally empty a set.'
+}
+void deviceMembershipInput(String key,List ids) {
+    Map choices=['__empty__':'No devices']+availableDeviceChoices()
+    ids.findAll { !choices.containsKey(it) }.each { choices[it]='Unavailable device #'+it }
+    input key,'enum',title:'Devices in this set',options:choices,multiple:true,defaultValue:ids ?: ['__empty__'],required:false,submitOnChange:true
 }
 Map targetOptions(String rid) { targetSlots(rid).findAll { slotDevices(rid,it) }.collectEntries { [(it):targetLabel(rid,it)] } }
-Integer targetButton(String rid,String slot) { (settings["targetButton_${rid}_${slot}"] ?: '0') as Integer }
-String targetGesture(String rid,String slot) { settings["targetGesture_${rid}_${slot}"]?.toString() ?: 'push' }
+Integer targetButton(String rid,String slot) { (settings["targetButton_${rid}_${slot}".toString()] ?: '0') as Integer }
+String targetGesture(String rid,String slot) { settings["targetGesture_${rid}_${slot}".toString()]?.toString() ?: 'push' }
 String selectedTarget(String rid) {
     Map opts=targetOptions(rid)
     def stored=rawDevice(rid)?.currentValue('activeTargetId')
     String saved=stored?.toString()
     if (stored!=null) return opts.containsKey(saved) ? saved : ''
-    String preferred=settings["defaultTarget_${rid}"]?.toString()
+    String preferred=settings["defaultTarget_${rid}".toString()]?.toString()
     opts.containsKey(preferred) ? preferred : ''
 }
 List selectedTargetDevices(String rid) { slotDevices(rid,selectedTarget(rid)) }
 // The preference belongs to a dial and set, not to an individual function.
 String targetReferenceSettingKey(String rid,String slot) { "targetReference_${rid}_${slot}".toString() }
+void setReference(String rid,String slot,String id) {
+    String key=targetReferenceSettingKey(rid,slot)
+    Map refs=state.deviceReferenceDefaults ?: [:]
+    refs[key]=id;state.deviceReferenceDefaults=refs
+    try { app.updateSetting(key,[type:'enum',value:id]) } catch(Exception ex) { log.warn 'HTDC: native reference preference could not be seeded; using stored reference ID.' }
+}
 String selectedTargetReferenceId(String rid) { targetReferenceId(rid,selectedTarget(rid)) }
 String targetReferenceId(String rid,String slot) {
     if (!slot) return null
-    String preferred=settings[targetReferenceSettingKey(rid,slot)]?.toString()
+    String key=targetReferenceSettingKey(rid,slot)
+    String preferred=(settings[key] ?: (state.deviceReferenceDefaults ?: [:])[key])?.toString()
     if (!preferred || preferred=='__auto__') return null
     // Ignore stale selections after devices are removed or a set becomes empty.
     slotDevices(rid,slot).any { it.id.toString()==preferred } ? preferred : null
@@ -1051,22 +1200,22 @@ Map buttonOptions() { ['0':'No button shortcut','1':'Button 1','2':'Button 2','3
 Map gestureOptions() { [initial:'Immediate press',push:'Single push',held:'Long press / hold',double:'Double tap',released:'Release'] }
 List profileSetSlots(String rid) { configuredSlots(rid,'profile') }
 String profileSetLabel(String rid,String slot) {
-    slot=='__global__' ? 'Default buttons' : (settings["profileSetName_${rid}_${slot}"]?.toString()?.trim() ?: "Button layout ${slot}".toString())
+    slot=='__global__' ? 'Default buttons' : (settings["profileSetName_${rid}_${slot}".toString()]?.toString()?.trim() ?: "Button layout ${slot}".toString())
 }
 Map profileSetOptions(String rid) {
     Map opts=['__global__':'Default buttons']
     profileSetSlots(rid).each { slot -> opts[slot]=profileSetLabel(rid,slot) }
     opts
 }
-Integer profileSetButton(String rid,String slot) { (settings["profileSetButton_${rid}_${slot}"] ?: '0') as Integer }
-String profileSetGesture(String rid,String slot) { settings["profileSetGesture_${rid}_${slot}"]?.toString() ?: 'double' }
+Integer profileSetButton(String rid,String slot) { (settings["profileSetButton_${rid}_${slot}".toString()] ?: '0') as Integer }
+String profileSetGesture(String rid,String slot) { settings["profileSetGesture_${rid}_${slot}".toString()]?.toString() ?: 'double' }
 List profileSetRows(String rid,String slot) {
-    int count=Math.max(0,Math.min(20,(settings["profileSetMapCount_${rid}_${slot}"] ?: 0) as Integer))
+    int count=Math.max(0,Math.min(20,(settings["profileSetMapCount_${rid}_${slot}".toString()] ?: 0) as Integer))
     count>0 ? (1..count).collect { it.toString() } : []
 }
-Integer profileSetMapButton(String rid,String slot,String row) { (settings["profileSetMapButton_${rid}_${slot}_${row}"] ?: '0') as Integer }
-String profileSetMapGesture(String rid,String slot,String row) { settings["profileSetMapGesture_${rid}_${slot}_${row}"]?.toString() ?: 'push' }
-String profileSetMapProfile(String rid,String slot,String row) { settings["profileSetMapProfile_${rid}_${slot}_${row}"]?.toString() ?: '0' }
+Integer profileSetMapButton(String rid,String slot,String row) { (settings["profileSetMapButton_${rid}_${slot}_${row}".toString()] ?: '0') as Integer }
+String profileSetMapGesture(String rid,String slot,String row) { settings["profileSetMapGesture_${rid}_${slot}_${row}".toString()]?.toString() ?: 'push' }
+String profileSetMapProfile(String rid,String slot,String row) { settings["profileSetMapProfile_${rid}_${slot}_${row}".toString()]?.toString() ?: '0' }
 List profileSetMappings(String rid,String slot) {
     if (!profileSetSlots(rid).contains(slot)) return []
     List legacy=profileSetRows(rid,slot).collect { row ->
@@ -1111,7 +1260,7 @@ List profileSetMemberIds(String rid,String slot) {
 }
 String targetProfileSet(String rid,String target) { null } // Device sets never select layouts.
 String defaultProfileSet(String rid) {
-    String slot=settings["defaultProfileSet_${rid}"]?.toString()
+    String slot=settings["defaultProfileSet_${rid}".toString()]?.toString()
     profileSetOptions(rid).containsKey(slot) ? slot : '__global__'
 }
 String selectedProfileSet(String rid) {
@@ -1154,16 +1303,16 @@ String mappedFunctionAt(String rid,String slot,String gesture,Integer number,Str
     profilesFor(rid).find { ids.contains(it.id.toString()) && compatibleWithSet(it,chosen) }?.id?.toString()
 }
 def eligibleDefault(String rid,String layout,String target) {
-    String id=settings["layoutLoadFunction_${rid}_${layout}"]?.toString()
-    if (!id || !mappedProfileIds(rid,layout).contains(id)) return null
+    String id=settings["layoutLoadFunction_${rid}_${layout}".toString()]?.toString()
+    if (!id || id=='__none__') return null
     profilesFor(rid).find { it.id.toString()==id && compatibleWithSet(it,target) }
 }
 def retainedFunction(String rid,old,String previousLayout,String layout,String previousTarget,String target,boolean layoutChanged) {
     if (!old || !compatibleWithSet(old,target)) return null
     String k="${rid}_${layout}"
-    if (previousTarget!=target && settings["retainDevice_${k}"]!=true) return null
+    if (previousTarget!=target && settings["retainDevice_${k}".toString()]!=true) return null
     if (layoutChanged) {
-        if (settings["retainLayout_${k}"]!=true || !validLayout(rid,previousLayout)) return null
+        if (settings["retainLayout_${k}".toString()]!=true || !validLayout(rid,previousLayout)) return null
         String id=old.id.toString()
         boolean same=uiGestures().any { g -> (1..4).any { n ->
             mappedFunctionAt(rid,previousLayout,g,n as Integer,previousTarget)==id &&
@@ -1190,13 +1339,22 @@ void rememberPreviousLayout(String rid,String slot) {
 
 void changeSelection(String rid,String target,String layout,boolean restartTimer=true,boolean forceLoad=false,boolean automaticDevice=false,boolean blockFunction=false) {
     def raw=rawDevice(rid); if (!raw || !validLayout(rid,layout)) return
-    if (target && !targetOptions(rid).containsKey(target)) return
+    if (target && !targetOptions(rid).containsKey(target)) { raw.reportFunctionSelection('Device set unavailable.');return }
     String previousTarget=raw.currentValue('activeTargetId')?.toString() ?: ''
     String previousLayout=raw.currentValue('activeProfileSetId')?.toString()
     String oldId=raw.currentValue('activeProfileId')?.toString()
     def old=profilesFor(rid).find { it.id.toString()==oldId }
     target=target ?: ''
     boolean layoutChanged=previousLayout!=layout || forceLoad
+    boolean deviceLocked=layoutDeviceLocked(rid,layout)
+    String lockedSet=deviceLocked?layoutTarget(rid,layout):null
+    if (deviceLocked && !lockedSet) {
+        if (!layoutChanged) { raw.reportFunctionSelection('Locked layout device set unavailable. Load another layout.');return }
+        target='';blockFunction=true
+    } else if (deviceLocked && target!=lockedSet) {
+        if (!layoutChanged || !automaticDevice) { raw.reportFunctionSelection('This layout is locked to '+targetLabel(rid,lockedSet)+'. Select another layout or use its assigned device set.');return }
+        target=lockedSet
+    }
     boolean locked=dialLocked(rid)
     if (!layoutChanged && previousTarget==target) {
         refreshActive(rid)
@@ -1204,10 +1362,10 @@ void changeSelection(String rid,String target,String layout,boolean restartTimer
         return
     }
     def retained=(locked || blockFunction)?null:retainedFunction(rid,old,previousLayout,layout,previousTarget,target,layoutChanged)
-    def chosen=retained ?: ((!locked && !blockFunction && layoutChanged)?eligibleDefault(rid,layout,target):null)
+    def chosen=retained ?: ((!blockFunction && layoutChanged)?eligibleDefault(rid,layout,target):null)
     // Only automatic layout defaults depend on a usable function. An explicit
     // device selection (alone or paired) remains an independent operation.
-    if (automaticDevice && target!=previousTarget && (!chosen || !chosen.usesSharedTarget())) target=previousTarget
+    if (!deviceLocked && automaticDevice && target!=previousTarget && (!chosen || !chosen.usesSharedTarget())) target=previousTarget
     boolean deviceChanged=previousTarget!=target
     if (layoutChanged) {
         if (previousLayout!=layout) rememberPreviousLayout(rid,previousLayout)
@@ -1219,7 +1377,7 @@ void changeSelection(String rid,String target,String layout,boolean restartTimer
     publishTarget(rid,target)
     publishProfileSet(rid,layout)
     if (deviceChanged) profilesFor(rid).findAll { it.usesSharedTarget() }.each { it.sharedTargetChanged() }
-    if (locked) publishSelection(rid,null,true)
+    if (locked && !chosen) publishSelection(rid,null,true)
     else if (chosen && chosen.availableForTarget()) {
         publishSelection(rid,chosen)
         chosen.onSelected()
@@ -1241,6 +1399,7 @@ void configureProfileSetSelection(String rid) {
     boolean changed=starts.containsKey(rid) && starts[rid]!=configured
     starts[rid]=configured; state.startingLayouts=starts
     if (!validLayout(rid,current) || changed) selectLayout(rid,configured,true)
+    else if (layoutDeviceLocked(rid,current) && layoutTarget(rid,current)!=selectedTarget(rid)) selectLayout(rid,current,true)
     else publishProfileSet(rid,current)
 }
 String resolveProfileSet(String rid,String identifier) {
@@ -1261,7 +1420,7 @@ void selectProfileSetFromRaw(String dni,String identifier) {
 // selection supplies both destinations in one operation, without recursion.
 void selectLayout(String rid,String slot,boolean restartTimer=true) {
     if (!validLayout(rid,slot)) { rawDevice(rid)?.reportFunctionSelection('Button layout unavailable.'); return }
-    String configured=settings["layoutTarget_${rid}_${slot}"]?.toString()
+    String configured=settings["layoutTarget_${rid}_${slot}".toString()]?.toString()
     String target=layoutTarget(rid,slot)
     if (configured && configured!='__keep__' && !target) {
         // Load the requested layout, retaining the current device set, but
@@ -1271,14 +1430,14 @@ void selectLayout(String rid,String slot,boolean restartTimer=true) {
         if (restartTimer) armTimeout(rid)
         return
     }
-    changeSelection(rid,target ?: selectedTarget(rid),slot,restartTimer,false,!!target)
+    changeSelection(rid,target ?: selectedTarget(rid),slot,restartTimer,true,!!target)
 }
 void selectTemporaryLayout(String rid,String slot,Integer seconds,String explicitTarget=null) {
     String caller=selectedProfileSet(rid)
     if (!validLayout(rid,slot) || slot==caller) return
     if (explicitTarget!=null) {
         if (!validPair(rid,explicitTarget,slot)) return
-        changeSelection(rid,explicitTarget,slot,false)
+        changeSelection(rid,explicitTarget,slot,false,true)
     } else selectLayout(rid,slot,false)
     if (selectedProfileSet(rid)!=slot) return
     setTemporaryVisit(rid,[layout:slot,caller:caller,seconds:Math.max(1,Math.min(86400,seconds ?: 15))])
@@ -1307,12 +1466,12 @@ String resolveTarget(String rid,String identifier) {
 }
 void selectTarget(String rid,String identifier,String overrideProfileSet=null,boolean restartTimer=true) {
     String slot=resolveTarget(rid,identifier)
-    if (!slot || (overrideProfileSet && !validLayout(rid,overrideProfileSet))) {
+    if (!slot || (overrideProfileSet && !validPair(rid,slot,overrideProfileSet))) {
         rawDevice(rid)?.reportFunctionSelection('Device set or layout unavailable. Selection unchanged.')
         return
     }
     String next=overrideProfileSet ?: selectedProfileSet(rid)
-    changeSelection(rid,slot,next,restartTimer)
+    changeSelection(rid,slot,next,restartTimer,!!overrideProfileSet)
 }
 void selectTargetFromRaw(String dni,String identifier) {
     String rid=dialIdFromDni(dni); if (rid && settings.enabled!=false && state.maintenanceBusy!=true) selectTarget(rid,identifier)
@@ -1418,12 +1577,12 @@ void modeTimeoutFromRaw(String dni) {
     // from this automatic action, and never emit synthetic physical buttons.
     finishProfile(activeProfile(rid))
     if (layoutIdleAction(rid,slot)=='__compatible__') {
-        def value=settings["idleCompatible_${rid}_${slot}"]
+        def value=settings["idleCompatible_${rid}_${slot}".toString()]
         List ids=(value instanceof Collection ? value : (value ? [value] : [])).collect { it.toString() }
         selectCompatibleFunction(rid,ids,false)
         return
     }
-    executeSelectionAction(rid,layoutIdleAction(rid,slot),settings["idleTarget_${rid}_${slot}"]?.toString(),settings["idleLayout_${rid}_${slot}"]?.toString(),false)
+    executeSelectionAction(rid,layoutIdleAction(rid,slot),settings["idleTarget_${rid}_${slot}".toString()]?.toString(),settings["idleLayout_${rid}_${slot}".toString()]?.toString(),false)
 }
 void selectFromRaw(String dni, String identifier) { String rid = dialIdFromDni(dni); if (rid && settings.enabled!=false) selectProfile(rid, identifier) }
 void selectCompatibleFunction(String rid,List ids,boolean restartTimer=true) {
@@ -1531,54 +1690,212 @@ void handleHueResource(Map r) {
 // Draft fields are controller settings, not active configuration objects.
 // A wizard starts immediately and does not add a child or set until Create.
 String draftKey(String rid,String kind,String field) { "draft_${kind}_${rid}_${field}".toString() }
+void clearCreationResults(String rid,List kinds) {
+    Map all=state.creationResults ?: [:]
+    kinds.each { kind -> all.remove("${rid}:${kind}".toString()) }
+    state.creationResults=all
+}
+Map creationResult(String rid,String kind) { (state.creationResults ?: [:])["${rid}:${kind}".toString()] ?: [:] }
+void recordCreationResult(String rid,String kind,Map result) {
+    Map all=state.creationResults ?: [:]
+    all["${rid}:${kind}".toString()]=result;state.creationResults=all
+}
+void createdObjectLinks(String rid,String kind,Map result,String returnKind=null) {
+    paragraph result.message
+    if (result.child) {
+        def child=allProfilesFor(rid).find { it.id.toString()==result.child && !it.cancelledDraft() }
+        if (child) {
+            href(name:'editCreatedProfile',url:"/installedapp/configure/${child.id}/mainPage",title:'Continue profile configuration')
+            if (!child.hasCompletedSetup()) href(name:'cancelCreatedProfile',page:'cancelObjectPage',params:[rid:rid,kind:kind,child:child.id.toString()],title:'Cancel profile creation')
+        } else paragraph 'This profile has been removed or cancelled.'
+    }
+    if (result.slot) {
+        if (returnKind=='fixed') href(name:'resumeProfile',page:'createObjectPage',params:[rid:rid,kind:'fixed',selectedSet:result.slot],title:'Continue the fixed device profile')
+        href(name:'editCreatedSet',page:kind=='target'?'deviceSetPage':'profileSetPage',params:[rid:rid,slot:result.slot],title:"Configure ${objectLabel(kind)}")
+    }
+}
+void objectBack(String rid,String kind,String returnKind=null) {
+    if (returnKind=='fixed') href(name:'returnProfile',page:'createObjectPage',params:[rid:rid,kind:'fixed'],title:'Back to unfinished fixed profile')
+    else href(name:'backObjects',page:editorList(kind),params:[rid:rid],title:"Back to ${kind=='target'?'Device sets':kind=='profile'?'Button layouts':'Function profiles'}")
+}
 def createObjectPage(params=null) {
+    params=pageContext('createObjectPage',params)
     String rid=uiRid(params); String kind=params?.kind?.toString()
     if (!rid || !(kind in ['target','profile','fixed','dynamic','virtual'])) return invalidEditor('createObjectPage')
-    String source=params?.source?.toString()
     String returnKind=params?.returnKind?.toString()
-    if (kind=='fixed' && params?.selectedSet && targetOptions(rid).containsKey(params.selectedSet.toString())) app.updateSetting(draftKey(rid,kind,'set'),[type:'enum',value:params.selectedSet.toString()])
-    String listPage=kind=='target'?'deviceSetsPage':kind=='profile'?'profileSetsPage':'functionsPage'
+    rememberListContext(rid,editorList(kind))
+    if (kind=='fixed' && params.selectedSet && targetOptions(rid).containsKey(params.selectedSet.toString()) && !settings[draftKey(rid,kind,'set')])
+        app.updateSetting(draftKey(rid,kind,'set'),[type:'enum',value:params.selectedSet.toString()])
     String k=draftKey(rid,kind,'')
-    Map result=(state.creationResults ?: [:])["${rid}:${kind}".toString()]
-    String label=kind=='target'?'device set':kind=='profile'?'button layout':profileKindLabel(kind).toLowerCase()
-    dynamicPage(name:'createObjectPage',title:"${source?'Duplicate':'Add'} ${label}",nextPage:'mainPage') {
+    Map result=creationResult(rid,kind)
+    String label=kind in ['target','profile']?objectLabel(kind):profileKindLabel(kind).toLowerCase()
+    String backPage=returnKind=='fixed'?'resumeFixedPage':editorList(kind)
+    dynamicPage(name:'createObjectPage',title:"Add ${label}",nextPage:backPage) {
         if (result) {
-            section('Created') {
-                paragraph result.message
-                if (result.slot && returnKind=='fixed') href(name:'resumeProfile',page:'createObjectPage',params:[rid:rid,kind:returnKind,selectedSet:result.slot],title:'Continue your fixed device profile')
-                if (result.slot) href(name:'editNew',page:kind=='target'?'deviceSetPage':'profileSetPage',params:[rid:rid,slot:result.slot],title:"Configure ${label}")
-                if (result.child) href(name:'editNewProfile',url:"/installedapp/configure/${result.child}/mainPage",title:'Continue profile configuration')
-                input "clearDraft_${kind}_${rid}",'button',title:'Start another',submitOnChange:true
-            }
+            section('Created') { createdObjectLinks(rid,kind,result,returnKind) }
+            section { objectBack(rid,kind,returnKind) }
         } else {
             section('Name and type') {
-                String defaultName=source?((kind in ['target','profile'])?setLabel(rid,kind,source):profileNameFor(rid,source))+' (copy)':kind=='target'?'New device set':kind=='profile'?'New button layout':"New ${label}"
-                input "${k}name",'text',title:'Name',defaultValue:defaultName,required:true,submitOnChange:true
-                if (kind in ['fixed','dynamic','virtual'] && !source) {
-                    Map options=functionTypesFor(kind)
-                    input "${k}mode",'enum',title:'Function type',options:options,required:true,submitOnChange:true
-                }
+                input name:(k+'name'),type:'text',title:'Name',required:false,submitOnChange:true
+                if (kind in ['fixed','dynamic','virtual'])
+                    input name:(k+'mode'),type:'enum',title:'Function type',options:functionTypesFor(kind),required:false,submitOnChange:true
             }
             if (kind=='target') section('Devices and synchronization') {
-                List copied=source?slotDevices(rid,source):[]
-                input "${k}devices",'capability.*',title:'Devices in this set',multiple:true,required:true,submitOnChange:true,showFilter:true,defaultValue:copied.collect { it.id.toString() }
-                List devices=(settings["${k}devices"] ?: copied).findAll { it && !it.deviceNetworkId?.startsWith('htdc-') }
-                if (devices) input "${k}ref",'enum',title:'Synchronization reference',options:['__auto__':'Automatic']+devices.collectEntries { [(it.id.toString()):it.displayName] },defaultValue:source?(targetReferenceId(rid,source) ?: '__auto__'):'__auto__',required:false
+                deviceAuthorizationInput()
+                deviceMembershipInput(k+'members',choiceIds(settings[k+'members']))
+                List devices=authorizedSetDevices().findAll { choiceIds(settings[k+'members']).contains(it.id.toString()) }
+                if (devices) input name:(k+'ref'),type:'enum',title:'Synchronization reference',options:['__auto__':'Automatic']+devices.collectEntries { [(it.id.toString()):it.displayName] },defaultValue:'__auto__',required:false,submitOnChange:true
             }
-            if (kind=='fixed' && !source) section('Device set') {
-                if (targetOptions(rid)) input "${k}set",'enum',title:'Fixed device set',options:targetOptions(rid),required:true
-                else href(name:'createSetFirst',page:'createObjectPage',params:[rid:rid,kind:'target',returnKind:kind],title:'Create a device set first',description:'Return here to finish the profile.')
+            if (kind=='fixed') section('Device set') {
+                if (targetOptions(rid)) input name:(k+'set'),type:'enum',title:'Fixed device set',options:targetOptions(rid),required:false,submitOnChange:true
+                href(name:'createSetFirst',page:'createObjectPage',params:[rid:rid,kind:'target',returnKind:'fixed'],title:'Create a device set',description:'Return here to finish the profile.')
             }
-            if (kind=='profile') section('Next step') { paragraph source?'The copy retains its actions and settings.':'After naming the layout, assign its buttons and optional defaults.' }
+            if (kind=='profile') section('Next step') { paragraph 'After naming the layout, assign its buttons and optional defaults.' }
             section {
-                input "create_${kind}_${rid}_${source ?: 'new'}",'button',title:source?'Create copy':'Create and continue',submitOnChange:true
-                input "clearDraft_${kind}_${rid}",'button',title:'Cancel / clear draft',submitOnChange:true
+                input "create_${kind}_${rid}_new",'button',title:'Create and continue',submitOnChange:true
+                href(name:'cancelNew',page:'cancelObjectPage',params:[rid:rid,kind:kind,returnKind:returnKind ?: ''],title:'Cancel without creating')
                 if (state.configNotice) paragraph state.configNotice
             }
+            section { objectBack(rid,kind,returnKind) }
         }
-        section { if (returnKind=='fixed') href(name:'returnProfile',page:'createObjectPage',params:[rid:rid,kind:'fixed'],title:'Back to unfinished fixed profile')
-            else href(name:'backObjects',page:listPage,params:[rid:rid],title:"Back to ${kind=='target'?'Device sets':kind=='profile'?'Button layouts':'Function profiles'}") }
     }
+}
+def resumeFixedPage(params=null) {
+    String rid=uiRid(params)
+    if (!rid) return invalidEditor('resumeFixedPage')
+    dynamicPage(name:'resumeFixedPage',title:'Continue fixed device profile',nextPage:'functionsPage') {
+        section {
+            Map done=creationResult(rid,'target')
+            href(name:'resume',page:'createObjectPage',params:[rid:rid,kind:'fixed',selectedSet:done.slot ?: ''],title:'Continue profile setup')
+            href(name:'cancel',page:'cancelObjectPage',params:[rid:rid,kind:'fixed'],title:'Cancel profile setup')
+            objectBack(rid,'fixed')
+        }
+    }
+}
+Map duplicateChoices(String rid,String kind) {
+    if (kind=='target') return targetOptions(rid)
+    if (kind=='profile') return profileSetOptions(rid)
+    allProfilesFor(rid).findAll { it.canDuplicate() }.collectEntries { [(it.id.toString()):profileOption(it)] }
+}
+String duplicationKey(String rid,String kind,String suffix) { "duplicate${suffix}_${rid}_${kind}".toString() }
+void clearDuplicateDraft(String rid,String kind) {
+    app.removeSetting(duplicationKey(rid,kind,'Choice'));app.removeSetting(duplicationKey(rid,kind,'Name'))
+}
+def duplicateObjectPage(params=null) {
+    params=pageContext('duplicateObjectPage',params)
+    String rid=uiRid(params);String kind=params.kind?.toString()
+    if (!rid || !(kind in ['target','profile','function'])) return invalidEditor('duplicateObjectPage')
+    rememberListContext(rid,editorList(kind))
+    String key=duplicationKey(rid,kind,'Choice')
+    Map choices=duplicateChoices(rid,kind)
+    String preselected=params.source?.toString()
+    String chosen=settings[key]?.toString()
+    if (!chosen && choices.containsKey(preselected)) chosen=preselected
+    String nameKey=duplicationKey(rid,kind,'Name')
+    Map result=creationResult(rid,'duplicate:'+kind)
+    dynamicPage(name:'duplicateObjectPage',title:"Duplicate ${objectLabel(kind)}",nextPage:editorList(kind)) {
+        if (result) section('Copied') { createdObjectLinks(rid,kind,result) }
+        else section('Select the original') {
+            input key,'enum',title:"${objectLabel(kind).capitalize()} to duplicate",options:choices,defaultValue:chosen,required:false,submitOnChange:true
+            String suggested=chosen?(kind=='function'?allProfilesFor(rid).find { it.id.toString()==chosen }?.profileName():setLabel(rid,kind,chosen))+' (copy)':''
+            input nameKey,'text',title:'Name of copy (optional)',defaultValue:suggested,required:false,submitOnChange:true
+            if (kind=='target') paragraph 'Copies device membership and synchronization reference. Edit the new set independently.'
+            if (kind=='profile') paragraph 'Copies button assignments, device and function defaults, retention, lock and inactivity settings.'
+            input "duplicateObject_${kind}_${rid}",'button',title:'Create copy',submitOnChange:true
+            href(name:'cancelCopy',page:'cancelObjectPage',params:[rid:rid,kind:kind,duplicate:'true'],title:'Cancel duplication')
+            if (state.configNotice) paragraph state.configNotice
+        }
+        section { objectBack(rid,kind) }
+    }
+}
+void duplicateObject(String rid,String kind) {
+    if (creationResult(rid,'duplicate:'+kind)) return
+    String source=settings[duplicationKey(rid,kind,'Choice')]?.toString()
+    Map route=(state.editorRoutes ?: [:]).duplicateObjectPage ?: [:]
+    if (!source && route.rid==rid && route.kind==kind) source=route.source
+    if (!duplicateChoices(rid,kind).containsKey(source)) { state.configNotice='Select the original to duplicate.';return }
+    String originalName=kind=='function'?allProfilesFor(rid).find { it.id.toString()==source }?.profileName():setLabel(rid,kind,source)
+    String actualKind=kind=='function'?allProfilesFor(rid).find { it.id.toString()==source }?.profileKind():kind
+    String wanted=settings[duplicationKey(rid,kind,'Name')]?.toString()?.trim()
+    String name=uniqueObjectName(rid,actualKind,wanted ?: originalName+' (copy)')
+    Map result=[:]
+    try {
+        if (kind=='function') {
+            def original=allProfilesFor(rid).find { it.id.toString()==source }
+            def copy=addChildApp('imdrewsf','Hue Tap Dial Function',name)
+            try {
+                copy.prepareNewProfile(rid,actualKind,name)
+                String note=copy.importDuplicate(original.duplicateConfiguration(),name)
+                result=[child:copy.id.toString(),message:"Created ${name}. ${note}".toString()]
+            } catch(Exception ex) { if (copy) deleteChildApp(copy.id as Long); throw ex }
+        } else {
+            String slot=allocateConfiguredSet(rid,kind)
+            if (!slot) return
+            try {
+                if (kind=='target') {
+                    app.updateSetting("targetName_${rid}_${slot}".toString(),[type:'text',value:name])
+                    rememberSetMembers(rid,slot,memberIds(rid,source))
+                    setReference(rid,slot,targetReferenceId(rid,source) ?: '__auto__')
+                } else {
+                    copyLayoutSettings(rid,source,rid,slot,[:],[:])
+                    app.updateSetting("profileSetName_${rid}_${slot}".toString(),[type:'text',value:name])
+                }
+                result=[slot:slot,message:"Created ${name}".toString()]
+            } catch(Exception ex) { removeConfiguredSet(rid,kind,slot);throw ex }
+        }
+        recordCreationResult(rid,'duplicate:'+kind,result)
+        app.removeSetting(duplicationKey(rid,kind,'Choice'));app.removeSetting(duplicationKey(rid,kind,'Name'))
+        state.configNotice=null
+    } catch(Exception ex) { state.configNotice='Could not complete duplication: '+ex.message;log.warn state.configNotice }
+}
+def cancelObjectPage(params=null) {
+    params=pageContext('cancelObjectPage',params)
+    String rid=uiRid(params);String kind=params.kind?.toString()
+    if (!rid || !(kind in ['target','profile','fixed','dynamic','virtual','function'])) return invalidEditor('cancelObjectPage')
+    String child=params.child?.toString()
+    if (child) {
+        def draft=allProfilesFor(rid).find { it.id.toString()==child && !it.hasCompletedSetup() }
+        if (draft && !removeFunctionProfile(rid,child)) return dynamicPage(name:'cancelObjectPage',title:'Unable to cancel draft',nextPage:'functionsPage') { section { paragraph state.profileNotice;objectBack(rid,kind) } }
+    }
+    if (params.duplicate=='true') {
+        app.removeSetting(duplicationKey(rid,kind,'Choice'));app.removeSetting(duplicationKey(rid,kind,'Name'))
+        clearCreationResults(rid,['duplicate:'+kind])
+    } else clearObjectDraft(rid,kind)
+    String returnKind=params.returnKind
+    rememberListContext(rid,editorList(kind))
+    dynamicPage(name:'cancelObjectPage',title:'Creation cancelled',nextPage:returnKind=='fixed'?'resumeFixedPage':editorList(kind)) {
+        section { paragraph 'No new configuration was saved, except any objects already created.';objectBack(rid,kind,returnKind) }
+    }
+}
+def removeProfilePage(params=null) {
+    params=pageContext('removeProfilePage',params);String rid=uiRid(params)
+    if (!rid) return invalidEditor('removeProfilePage')
+    rememberListContext(rid,'functionsPage')
+    Map options=allProfilesFor(rid).collectEntries { [(it.id.toString()):profileOption(it)] }
+    dynamicPage(name:'removeProfilePage',title:'Delete a function profile',nextPage:'functionsPage') {
+        section('Select the profile') {
+            if (options) {
+                input "removeProfileChoice_${rid}",'enum',title:'Function profile or unfinished draft',options:options,required:false,submitOnChange:true
+                paragraph 'Deletes this profile and its companion virtual device. Existing button assignments and rules referencing it will need review.'
+                input "removeFunction_${rid}",'button',title:'Confirm deletion',submitOnChange:true
+            } else paragraph 'No function profiles remain.'
+            if (state.profileNotice) paragraph state.profileNotice
+            href(name:'backProfiles',page:'functionsPage',params:[rid:rid],title:'Back to Function profiles')
+        }
+    }
+}
+boolean removeFunctionProfile(String rid,String id) {
+    def pr=allProfilesFor(rid).find { it.id.toString()==id }
+    if (!pr) return false
+    try {
+        pr.discardPendingRotation();deleteChildApp(pr.id as Long)
+        state.profileNotice='Profile deleted.'
+        refreshActive(rid)
+        return true
+    } catch(Exception ex) { state.profileNotice='Could not delete profile: '+ex.message;return false }
+}
+void cleanupCancelledProfiles(String rid) {
+    allProfilesFor(rid).findAll { it.cancelledDraft() }.each { removeFunctionProfile(rid,it.id.toString()) }
 }
 Map functionTypesFor(String kind) {
     Map all=[brightness:'Dimmer (brightness)',hue:'Color wheel (hue)',saturation:'Saturation',ct:'Color temperature',volume:'Volume',blinds:'Blinds / shade position',fan:'Fan speed',heat:'Heating setpoint',cool:'Cooling setpoint',scene:'Scene selection',generic:'Generic numeric value',relative:'Raw relative rotation',universal:'Universal device control']
@@ -1596,65 +1913,44 @@ String uniqueObjectName(String rid,String kind,String base) {
     name
 }
 void createObject(String rid,String kind,String source) {
-    if (!(state.dials ?: [:]).containsKey(rid)) return
+    if (!(state.dials ?: [:]).containsKey(rid) || source!='new') return
+    if (creationResult(rid,kind)) return
     String k=draftKey(rid,kind,'')
-    String name=settings["${k}name"]?.toString()?.trim()
+    String name=settings[k+'name']?.toString()?.trim()
     if (!name) { state.configNotice='Enter a name.';return }
     name=uniqueObjectName(rid,kind,name)
     Map result=[:]
-    if (kind=='target') {
-        List devices=(settings["${k}devices"] ?: (source!='new'?slotDevices(rid,source):[])).findAll { it && !it.deviceNetworkId?.startsWith('htdc-') }
-        if (!devices || targetSlots(rid).size()>=16) { state.configNotice='Choose devices and ensure fewer than 16 sets.';return }
-        String slot=allocateConfiguredSet(rid,'target')
+    if (kind=='target' || kind=='profile') {
+        List ids=choiceIds(settings[k+'members']).findAll { availableDeviceChoices().containsKey(it) }
+        if (kind=='target' && !ids) { state.configNotice='Choose at least one device for this set.';return }
+        String slot=allocateConfiguredSet(rid,kind)
         if (!slot) return
         try {
-            app.updateSetting("targetName_${rid}_${slot}",[type:'text',value:name])
-            app.updateSetting(targetSettingKey(rid,slot),[type:'capability.*',value:devices.collect { it.id.toString() }])
-            String ref=settings["${k}ref"]?.toString() ?: (source!='new'?targetReferenceId(rid,source):null) ?: '__auto__'
-            app.updateSetting(targetReferenceSettingKey(rid,slot),[type:'enum',value:ref])
+            if (kind=='target') {
+                app.updateSetting("targetName_${rid}_${slot}".toString(),[type:'text',value:name])
+                rememberSetMembers(rid,slot,ids)
+                String ref=settings[k+'ref']?.toString()
+                setReference(rid,slot,ids.contains(ref)?ref:'__auto__')
+            } else app.updateSetting("profileSetName_${rid}_${slot}".toString(),[type:'text',value:name])
             result=[slot:slot,message:"Created ${name}".toString()]
-        } catch(Exception ex) { removeConfiguredSet(rid,'target',slot);state.configNotice='Could not copy devices. '+ex.message;return }
-    } else if (kind=='profile') {
-        if (profileSetSlots(rid).size()>=16) { state.configNotice='Limit of 16 additional layouts.';return }
-        if (source!='new' && !validLayout(rid,source)) return
-        String slot=allocateConfiguredSet(rid,'profile')
-        if (!slot) return
-        try {
-            if (source!='new') copyLayoutSettings(rid,source,rid,slot,[:],[:])
-            app.updateSetting("profileSetName_${rid}_${slot}",[type:'text',value:name])
-            result=[slot:slot,message:"Created ${name}".toString()]
-        } catch(Exception ex) { removeConfiguredSet(rid,'profile',slot);state.configNotice='Could not copy layout. '+ex.message;return }
+        } catch(Exception ex) { removeConfiguredSet(rid,kind,slot);state.configNotice='Could not create set: '+ex.message;return }
     } else if (kind in ['fixed','dynamic','virtual']) {
-        if (source!='new') {
-            def original=allProfilesFor(rid).find { it.id.toString()==source && it.canDuplicate() }
-            if (!original) { state.configNotice='Source profile unavailable.';return }
-            def copy
-            try {
-                copy=addChildApp('imdrewsf','Hue Tap Dial Function',name)
-                copy.prepareNewProfile(rid,original.profileKind(),name)
-                String note=copy.importDuplicate(original.duplicateConfiguration(),name)
-                result=[child:copy.id.toString(),message:"Created ${name}. ${note}".toString()]
-            } catch(Exception ex) { if (copy) try { deleteChildApp(copy.id) } catch(Exception ignored) {};state.configNotice='Could not copy profile. '+ex.message;return }
-            clearObjectDraft(rid,kind)
-            Map all=state.creationResults ?: [:];all["${rid}:${kind}".toString()]=result;state.creationResults=all
-            return
-        }
-        String mode=settings["${k}mode"]?.toString()
-        String set=settings["${k}set"]?.toString()
+        String mode=settings[k+'mode']?.toString()
+        String set=settings[k+'set']?.toString()
         if (!functionTypesFor(kind).containsKey(mode) || (kind=='fixed' && !targetOptions(rid).containsKey(set))) { state.configNotice='Choose a function and, for fixed profiles, a device set.';return }
         def child
         try {
             child=addChildApp('imdrewsf','Hue Tap Dial Function',name)
             child.prepareNewProfile(rid,kind,name)
-            child.prepareFunction(mode,set)
+            child.prepareFunction(mode,set,defaultsFor(mode))
             result=[child:child.id.toString(),message:"Created ${name}. Continue to its function settings.".toString()]
-        } catch(Exception ex) { if (child) try { deleteChildApp(child.id) } catch(Exception ignored) {}; state.configNotice='Could not prepare the profile. '+ex.message;return }
+        } catch(Exception ex) { if (child) try { deleteChildApp(child.id as Long) } catch(Exception ignored) {};state.configNotice='Could not prepare the profile: '+ex.message;return }
     }
+    if (!result) return
     clearObjectDraft(rid,kind)
-    Map all=state.creationResults ?: [:];all["${rid}:${kind}".toString()]=result;state.creationResults=all
+    recordCreationResult(rid,kind,result)
     state.configNotice=null
 }
-
 // Copy only configuration, never live state, timers or device identity.
 String remapId(String id,Map map,boolean across) { across ? map[id]?.toString() : id }
 String remapAction(String action,Map targets,Map layouts,Map profiles,boolean across) {
@@ -1674,7 +1970,7 @@ void copyPref(String src,String dst,String type,Closure transform=null) {
 void copyLayoutSettings(String rid,String from,String destRid,String to,Map targets,Map layouts,Map profiles=[:]) {
     boolean across=rid!=destRid
     String a="${rid}_${from}", b="${destRid}_${to}"
-    ['retainDevice','retainLayout'].each { key -> copyPref("${key}_${a}","${key}_${b}",'bool') }
+    ['retainDevice','retainLayout','layoutLockDevice'].each { key -> copyPref("${key}_${a}","${key}_${b}",'bool') }
     copyPref("layoutTarget_${a}","layoutTarget_${b}",'enum',{ v -> v=='__keep__'?v:(remapId(v.toString(),targets,across) ?: '__keep__') })
     copyPref("layoutLoadFunction_${a}","layoutLoadFunction_${b}",'enum',{ v -> remapId(v.toString(),profiles,across) ?: '__none__' })
     copyPref("layoutIdleAction_${a}","layoutIdleAction_${b}",'enum',{ v -> remapAction(v.toString(),targets,layouts,profiles,across) })
@@ -1705,23 +2001,24 @@ void copyLayoutSettings(String rid,String from,String destRid,String to,Map targ
         String t=remapId(pairT,targets,across);String l=remapId(pairL,layouts,across)
         if (t) app.updateSetting(pairTargetKey(destRid,to,g,n as Integer),[type:'enum',value:t])
         if (l) app.updateSetting(pairLayoutKey(destRid,to,g,n as Integer),[type:'enum',value:l])
-        if (action.startsWith('temporary:') || action=='__temporaryPair__') app.updateSetting("temporarySeconds_${destRid}_${to}_${g}_${n}",[type:'number',value:temporarySeconds(rid,from,g,n as Integer)])
+        if (action.startsWith('temporary:') || action=='__temporaryPair__') app.updateSetting("temporarySeconds_${destRid}_${to}_${g}_${n}".toString(),[type:'number',value:temporarySeconds(rid,from,g,n as Integer)])
     } }
 }
 boolean emptyDial(String rid) {
     !allProfilesFor(rid) && !targetSlots(rid) && !profileSetSlots(rid) &&
-      !(settings["layoutLoadFunction_${rid}___global__"] && settings["layoutLoadFunction_${rid}___global__"]!='__none__') &&
+      !(settings["layoutLoadFunction_${rid}___global__".toString()] && settings["layoutLoadFunction_${rid}___global__".toString()]!='__none__') &&
       layoutIdleAction(rid,'__global__')=='__none__' &&
       !uiGestures().any { g -> (1..4).any { n -> !(layoutAction(rid,'__global__',g,n as Integer) in ['__none__','__main__']) } }
 }
 def copyDialPage(params=null) {
+    params=pageContext('copyDialPage',params)
     String rid=uiRid(params);if (!rid) return invalidEditor('copyDialPage')
     Map choices=dialOptions().findAll { id,name -> id!=rid && emptyDial(id.toString()) }
-    dynamicPage(name:'copyDialPage',title:"Duplicate ${dialName(rid)}",nextPage:'mainPage') {
+    dynamicPage(name:'copyDialPage',title:"Duplicate ${dialName(rid)}",nextPage:'dialPage') {
         section('Destination Tap Dial') {
             paragraph 'Copies device sets, profiles, Default buttons, additional layouts and preferences. The destination must be empty. Live values, timers and virtual device identities are not copied.'
             if (choices) {
-                input "dialCopyDestination_${rid}",'enum',title:'Empty Tap Dial',options:choices,required:true,submitOnChange:true
+                input "dialCopyDestination_${rid}",'enum',title:'Empty Tap Dial',options:choices,required:false,submitOnChange:true
                 input "copyDial_${rid}",'button',title:'Duplicate configuration',submitOnChange:true
             } else paragraph 'No empty Tap Dial is available.'
             if (state.configNotice) paragraph state.configNotice
@@ -1730,22 +2027,22 @@ def copyDialPage(params=null) {
     }
 }
 void copyDialConfiguration(String rid) {
-    String dest=settings["dialCopyDestination_${rid}"]?.toString()
+    String dest=settings["dialCopyDestination_${rid}".toString()]?.toString()
     if (!dest || dest==rid || !(state.dials ?: [:]).containsKey(dest) || !emptyDial(dest)) { state.configNotice='Choose an empty destination dial.';return }
     Map targets=[:];Map layouts=['__global__':'__global__'];Map profiles=[:];List copies=[];List failed=[]
     try {
         targetSlots(rid).each { slot ->
             String created=allocateConfiguredSet(dest,'target');if (!created) throw new IllegalStateException('Device set limit reached')
             targets[slot]=created
-            app.updateSetting("targetName_${dest}_${created}",[type:'text',value:targetLabel(rid,slot)])
-            List ids=slotDevices(rid,slot).collect { it.id.toString() }
-            if (ids) app.updateSetting(targetSettingKey(dest,created),[type:'capability.*',value:ids])
-            app.updateSetting(targetReferenceSettingKey(dest,created),[type:'enum',value:targetReferenceId(rid,slot) ?: '__auto__'])
+            app.updateSetting("targetName_${dest}_${created}".toString(),[type:'text',value:targetLabel(rid,slot)])
+            List ids=memberIds(rid,slot)
+            rememberSetMembers(dest,created,ids)
+            setReference(dest,created,targetReferenceId(rid,slot) ?: '__auto__')
         }
         profileSetSlots(rid).each { slot ->
             String created=allocateConfiguredSet(dest,'profile');if (!created) throw new IllegalStateException('Layout limit reached')
             layouts[slot]=created
-            app.updateSetting("profileSetName_${dest}_${created}",[type:'text',value:profileSetLabel(rid,slot)])
+            app.updateSetting("profileSetName_${dest}_${created}".toString(),[type:'text',value:profileSetLabel(rid,slot)])
         }
         allProfilesFor(rid).findAll { it.canDuplicate() }.each { pr ->
             Map config=pr.duplicateConfiguration();config.dial=[type:'enum',value:dest]
@@ -1775,12 +2072,13 @@ void copyDialConfiguration(String rid) {
 }
 // Controller maintenance. Never revoke the Hue application key or remove physical devices.
 def maintenancePage(params=null) {
+    params=pageContext('maintenancePage',params)
     String rid=params?.rid?.toString()
     boolean one=rid && (state.dials ?: [:]).containsKey(rid)
     if (rid && !one) return dynamicPage(name:'maintenancePage',title:'Tap Dial removed',nextPage:'mainPage') {
         section { paragraph(state.configNotice ?: 'This dial is no longer configured.');href(name:'backController',page:'mainPage',title:'Back to controller') }
     }
-    dynamicPage(name:'maintenancePage',title:one?"Remove ${dialName(rid)}?":'Reset controller configuration?',nextPage:'mainPage') {
+    dynamicPage(name:'maintenancePage',title:one?"Remove ${dialName(rid)}?":'Reset controller configuration?',nextPage:one?'dialPage':'mainPage') {
         section('Confirm destructive change') {
             paragraph one?'Deletes this dial’s function profiles, companion devices, device sets, layouts and Rotary Input device from HTDC. It remains paired to Hue and is excluded from discovery until restored.':'Deletes all function profiles, companion devices, device sets and button layouts. Hue authorization, bridge settings, discovered dials and Rotary Input devices are retained.'
             paragraph 'Hubitat rules referencing removed virtual devices may need to be revised. This does not remove physical devices from Hubitat or Hue.'
@@ -1792,7 +2090,7 @@ def maintenancePage(params=null) {
     }
 }
 void clearDialPreferences(String rid) {
-    List prefixes=['targetCount','targetName','targetDevices','targetSensors','targetPicker','targetReference','targetProfileSet','targetButton','targetGesture','profileSetCount','profileSetName','profileSetButton','profileSetGesture','profileSetMapCount','profileSetMapButton','profileSetMapGesture','profileSetMapProfile','profileSetCell','standardCell','layoutAction','layoutCompatible','layoutTarget','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible','pairTarget','pairLayout','temporarySeconds','defaultTarget','defaultProfileSet','doubleMs','uiPreviewSet','setupStyle','duplicateSource','dialCopyDestination']
+    List prefixes=['targetCount','targetName','targetPicker','targetReference','targetMembers','targetProfileSet','targetButton','targetGesture','profileSetCount','profileSetName','profileSetButton','profileSetGesture','profileSetMapCount','profileSetMapButton','profileSetMapGesture','profileSetMapProfile','profileSetCell','standardCell','layoutAction','layoutCompatible','layoutTarget','layoutLockDevice','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible','pairTarget','pairLayout','temporarySeconds','defaultTarget','defaultProfileSet','doubleMs','uiPreviewSet','setupStyle','duplicateSource','dialCopyDestination','duplicateChoice','duplicateName','removeProfileChoice']
     settings.keySet().collect { it.toString() }.findAll { key -> prefixes.any { pp -> key==pp+'_'+rid || key.startsWith(pp+'_'+rid+'_') } || ['fixed','dynamic','virtual','target','profile'].any { kind -> key.startsWith(draftKey(rid,kind,'')) } }.each { app.removeSetting(it) }
     Map records=state.configuredSets ?: [:]
     ['target','profile'].each { kind ->
@@ -1840,7 +2138,7 @@ void resetControllerConfiguration() {
         state.functionDefaults=[:]
         settings.keySet().findAll { !(it.toString() in ['bridgeHost','enabled','debugLogging']) }.toList().each { app.removeSetting(it.toString()) }
         state.excludedDials=[]
-        state.temporaryVisits=[:];state.previousLayouts=[:];state.creationResults=[:]
+        state.temporaryVisits=[:];state.previousLayouts=[:];state.creationResults=[:];state.deviceMembership=[:];state.deviceReferenceDefaults=[:];state.editorRoutes=[:]
     }
     state.configNotice=failures?'Reset incomplete. Review dependent apps and retry.':'Configuration reset. Hue Bridge authorization retained.'
     if (!failures) initialize()
@@ -1848,7 +2146,16 @@ void resetControllerConfiguration() {
 // Controller-level starting defaults. Persist each type independently and
 // snapshot them in a new child; existing profiles never track later edits.
 Map defaultsSchema() { [minValue:'decimal',maxValue:'decimal',increment:'decimal',sensitivity:'decimal',acceleration:'bool',fastThreshold:'decimal',fastMultiplier:'decimal',wrap:'bool',reverse:'bool',syncTarget:'bool',timing:'enum',intervalMs:'number',idleMs:'number'] }
-Map defaultsFor(String mode) { (state.functionDefaults ?: [:])[mode] ?: [:] }
+Map defaultsFor(String mode) {
+    Map legacy=(state.functionDefaults ?: [:])[mode] ?: [:]
+    Map values=[:]
+    builtinDefaults(mode).each { key,original ->
+        def value=settings["defaultEdit_${mode}_${key}".toString()]
+        if (value==null) value=legacy[key]?.value
+        if (value!=null) values[key.toString()]=[type:defaultsSchema()[key],value:value]
+    }
+    values
+}
 Map builtinDefaults(String mode) {
     boolean c=location.temperatureScale=='C'
     Map v=[minValue:0,maxValue:100,increment:1,sensitivity:0.5,acceleration:false,fastThreshold:60,fastMultiplier:3,wrap:mode in ['hue','scene'],reverse:false,syncTarget:true,timing:mode in ['scene','blinds']?'final':'live',intervalMs:250,idleMs:700]
@@ -1870,32 +2177,32 @@ def defaultsPage() {
     String prefix="defaultEdit_${mode}_"
     dynamicPage(name:'defaultsPage',title:'Function profile defaults',nextPage:'mainPage') {
         section('Function type') {
-            input 'defaultEditMode','enum',title:'Function',options:choices,defaultValue:mode,required:true,submitOnChange:true
-            paragraph 'These settings are applied only to newly created profiles. Individual profiles can override them.'
+            input 'defaultEditMode','enum',title:'Function',options:choices,defaultValue:mode,required:false,submitOnChange:true
+            paragraph 'Changes are saved as you edit them. They apply only to newly created profiles. Existing profiles can restore these starting settings explicitly.'
         }
         if (built.containsKey('minValue')) section('Value range') {
-            ['minValue':'Minimum','maxValue':'Maximum','increment':'Output increment'].each { k,label -> input prefix+k,'decimal',title:label,defaultValue:v[k],required:true }
+            ['minValue':'Minimum','maxValue':'Maximum','increment':'Output increment'].each { k,label -> input name:(prefix+k),type:'decimal',title:label,defaultValue:v[k],required:false,submitOnChange:true }
         }
         section('Rotation') {
-            if (built.containsKey('sensitivity')) input prefix+'sensitivity','decimal',title:'Value change per rotation step',defaultValue:v.sensitivity,required:true
+            if (built.containsKey('sensitivity')) input name:(prefix+'sensitivity'),type:'decimal',title:'Value change per rotation step',defaultValue:v.sensitivity,required:false,submitOnChange:true
             if (built.containsKey('acceleration')) {
-                input prefix+'acceleration','bool',title:'Use acceleration',defaultValue:v.acceleration,submitOnChange:true
+                input name:(prefix+'acceleration'),type:'bool',title:'Use acceleration',defaultValue:v.acceleration,submitOnChange:true
                 if (settings[prefix+'acceleration']==true || (settings[prefix+'acceleration']==null && v.acceleration)) {
-                    input prefix+'fastThreshold','decimal',title:'Fast threshold (steps/sec)',defaultValue:v.fastThreshold,required:true
-                    input prefix+'fastMultiplier','decimal',title:'Maximum multiplier',defaultValue:v.fastMultiplier,required:true
+                    input name:(prefix+'fastThreshold'),type:'decimal',title:'Fast threshold (steps/sec)',defaultValue:v.fastThreshold,required:false,submitOnChange:true
+                    input name:(prefix+'fastMultiplier'),type:'decimal',title:'Maximum multiplier',defaultValue:v.fastMultiplier,required:false,submitOnChange:true
                 }
-                input prefix+'wrap','bool',title:'Wrap at limits',defaultValue:v.wrap
+                input name:(prefix+'wrap'),type:'bool',title:'Wrap at limits',defaultValue:v.wrap,required:false,submitOnChange:true
             }
-            input prefix+'reverse','bool',title:'Reverse direction',defaultValue:v.reverse
+            input name:(prefix+'reverse'),type:'bool',title:'Reverse direction',defaultValue:v.reverse,required:false,submitOnChange:true
         }
         if (built.containsKey('timing')) section('Device synchronization and command timing') {
-            input prefix+'syncTarget','bool',title:'Synchronize with device',defaultValue:v.syncTarget
-            input prefix+'timing','enum',title:'Send commands',options:[live:'While turning',final:'When rotation stops'],defaultValue:v.timing,required:true
-            input prefix+'intervalMs','number',title:'Minimum command interval (ms)',range:'100..5000',defaultValue:v.intervalMs,required:true
-            input prefix+'idleMs','number',title:'Rotation stop timeout (ms)',range:'300..5000',defaultValue:v.idleMs,required:true
+            input name:(prefix+'syncTarget'),type:'bool',title:'Synchronize with device',defaultValue:v.syncTarget,required:false,submitOnChange:true
+            input name:(prefix+'timing'),type:'enum',title:'Send commands',options:[live:'While turning',final:'When rotation stops'],defaultValue:v.timing,required:false,submitOnChange:true
+            input name:(prefix+'intervalMs'),type:'number',title:'Minimum command interval (ms)',range:'100..5000',defaultValue:v.intervalMs,required:false,submitOnChange:true
+            input name:(prefix+'idleMs'),type:'number',title:'Rotation stop timeout (ms)',range:'300..5000',defaultValue:v.idleMs,required:false,submitOnChange:true
         }
         section {
-            input 'saveFunctionDefaults','button',title:'Save defaults for this function',submitOnChange:true
+            input 'saveFunctionDefaults','button',title:'Validate saved defaults',submitOnChange:true
             input 'clearFunctionDefaults','button',title:'Restore original defaults for this function',submitOnChange:true
             if (state.defaultsNotice) paragraph state.defaultsNotice
             href(name:'backController',page:'mainPage',title:'Back to controller')
@@ -1906,7 +2213,7 @@ void saveFunctionDefaults() {
     String mode=settings.defaultEditMode?.toString() ?: 'brightness'
     Map built=builtinDefaults(mode);Map saved=defaultsFor(mode);Map values=[:]
     built.each { key,value ->
-        def v=settings["defaultEdit_${mode}_${key}"]
+        def v=settings["defaultEdit_${mode}_${key}".toString()]
         values[key]=[type:defaultsSchema()[key],value:v!=null?v:(saved[key]?.value!=null?saved[key].value:value)]
     }
     if (values.minValue && ((values.minValue.value as BigDecimal)>=(values.maxValue.value as BigDecimal) || (values.increment.value as BigDecimal)<=0)) { state.defaultsNotice='Minimum must be less than maximum and increment positive.';return }
