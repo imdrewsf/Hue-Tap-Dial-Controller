@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.4.17 beta
+ * Hue Tap Dial Controller v0.5.18 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -256,6 +256,29 @@ void prepareNewProfile(String rid,String kind,String name) {
 }
 // Drafts from earlier versions can choose a category once. Existing configured
 // profiles retain the exact original delivery and target-source settings.
+// Seed preferences once, not at every editor render or controller update.
+void prepareFunction(String mode,String fixedSet=null) {
+    if (state.createdMode || !functionOptionsFor(profileKind()).containsKey(mode)) return
+    app.updateSetting('mode',[type:'enum',value:mode])
+    state.preparedMode=mode
+    if (profileKind()=='fixed' && fixedSet) app.updateSetting('fixedDeviceSet',[type:'enum',value:fixedSet])
+    applyControllerDefaults(mode)
+}
+void applyControllerDefaults(String mode) {
+    if (state.createdMode || state.seededMode==mode || !mode) return
+    Map defaults=parent.defaultsFor(mode) ?: [:]
+    defaults.each { key,entry ->
+        String dest=mode=='universal' && key=='syncTarget'?'universalSync':key.toString()
+        if (settings[dest]==null) app.updateSetting(dest,entry)
+    }
+    state.seededMode=mode
+}
+boolean finalizeDialCopy(Boolean enabled) {
+    if (state.copyFailed || (state.copyExpectedTargets ?: []).any { !settings[it] }) return false
+    app.updateSetting('paused',[type:'bool',value:!enabled])
+    initialize()
+    state.configured==true
+}
 void applyDraftKind() {
     if (state.createdMode || state.profileKind || !(settings.draftKind in ['fixed','dynamic','virtual'])) return
     String kind=settings.draftKind.toString()
@@ -318,20 +341,23 @@ boolean sharedCompatible(t) {
 }
 List sharedCandidates() { outputDevices().findAll { sharedCompatible(it) } }
 // Every direct profile uses its own or the active named device set.
-boolean availableForTarget() {
+boolean availableForDeviceSet(String candidate) {
     if (!usesDeviceSet()) return true
-    settings.mode=='scene' ? sceneReady() : !sharedCandidates().isEmpty()
+    if (!usesSharedTarget()) return settings.mode=='scene' ? sceneReady() : !sharedCandidates().isEmpty()
+    (parent.slotDevices(getDialId(),candidate) ?: []).any { sharedCompatible(it) }
 }
+boolean availableForTarget() { availableForDeviceSet(usesSharedTarget()?parent.selectedTarget(getDialId()):outputSetId()) }
 String sharedKey() { parent.targetSetKey(getDialId(),outputSetId()) ?: '' }
 List targetsList() { usesDeviceSet() ? sharedCandidates() : [] }
 
 def mainPage() {
     migrateDelivery()
     applyDraftKind()
+    if (settings.mode && !state.copyReview) applyControllerDefaults(settings.mode.toString())
     Map s=spec()
     String kind=profileKind()
     boolean orphanDraft=!state.createdMode && !state.profileKind && !state.copyReview
-    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.4.17 beta",install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.5.18 beta",install:true,uninstall:true) {
         section('Function profile') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: check its devices and settings, then turn off Pause and select Done. Configure its button assignments separately in the controller.'
@@ -347,23 +373,23 @@ def mainPage() {
                 paragraph 'Choose the type of this unfinished profile.'
             } else {
                 paragraph "Profile type: ${profileKindLabel()}"
-                if (state.createdMode) paragraph "Function: ${types()[settings.mode]}. Create another profile to use a different function or type."
+                if (state.createdMode || state.preparedMode) paragraph "Function: ${types()[settings.mode]}. Create another profile to use a different function or type."
                 else input 'mode','enum',title:'Function type',options:functionOptionsFor(kind),required:true,submitOnChange:true
             }
             input 'paused','bool',title:'Pause this profile',defaultValue:false
         }
         if (settings.mode && !orphanDraft) {
             section(kind=='fixed'?'Devices to control':kind=='dynamic'?'Dynamic device profile settings':'Virtual output settings') {
-                if (kind=='dynamic') paragraph 'The dial adjusts compatible devices in the selected device set. Choose the function settings here; choose devices separately under Dial-controlled device sets in the controller.'
+                if (kind=='dynamic') paragraph 'The dial adjusts compatible devices in the selected device set. Choose the function settings here; choose devices separately under Device sets in the controller.'
                 else if (kind=='virtual') paragraph 'This profile reports a value through its virtual device. It does not control physical devices directly.'
-                else paragraph 'This profile always controls its assigned device set, regardless of the active device set.'
+                else paragraph 'This profile always controls its assigned device set, regardless of the selected dynamic device set.'
                 if (settings.mode == 'fan') input 'fanOptions','enum',title:'Supported speeds (fixed order)',options:['off','low','medium-low','medium','medium-high','high','auto'],multiple:true,defaultValue:['off','low','medium','high'],submitOnChange:true
                 if (direct() && kind=='fixed') {
                     Map choices=parent.targetOptions(getDialId())
                     String saved=settings.fixedDeviceSet?.toString()
                     if (saved && !choices.containsKey(saved)) choices[saved]='Unavailable device set'
                     input 'fixedDeviceSet','enum',title:'Fixed device set',options:choices,required:true,submitOnChange:true
-                    paragraph 'Create or edit named device sets in Dial-controlled device sets on the controller. A fixed profile never changes the active device set.'
+                    paragraph 'Create or edit named device sets in Device sets on the controller. A fixed profile never changes the selected dynamic device set.'
                 }
                 if (settings.mode=='universal') {
                     if (usesSharedTarget()) input universalTargetSettingKey(),'capability.*',title:'Example device (choose a compatible command)',multiple:false,required:true,submitOnChange:true,showFilter:true
@@ -383,7 +409,7 @@ def mainPage() {
                                 Map attrs=['__auto__':'Automatic (match command to attribute)','__none__':'No synchronization attribute']
                                 universalAttributes().each { a -> attrs[a]=a }
                                 input 'universalAttribute','enum',title:'Synchronization attribute',options:attrs,defaultValue:'__auto__',required:true,submitOnChange:true
-                                if (usesDeviceSet()) paragraph 'The output device set’s preferred reference is used if it supports the command and selected synchronization attribute. Otherwise a compatible device in the set is used.'
+                                if (usesDeviceSet()) paragraph 'The device set’s preferred reference is used if it supports the command and selected synchronization attribute. Otherwise a compatible device in the set is used.'
                                 String attr=universalSyncAttribute()
                                 if (attr) paragraph "Reading ${attr}: ${universalTarget().currentValue(attr)}. The attribute must report a number or matching choice."
                                 else paragraph 'No matching attribute; the virtual endpoint will maintain its own value. Select an attribute manually if available.'
@@ -411,16 +437,16 @@ def mainPage() {
                     }
                     if (settings.mode in ['heat','cool']) paragraph "Use the hub's temperature scale (${location.temperatureScale}); adjust range accordingly."
                     input 'syncTarget','bool',title:'Start adjustments from the device’s current value',defaultValue:true,submitOnChange:true
-                    if (usesDeviceSet() && settings.syncTarget != false) paragraph 'Uses the output device set’s reference when it can report this function. Otherwise, uses the first compatible device that reports the value.'
+                    if (usesDeviceSet() && settings.syncTarget != false) paragraph 'Uses the device set’s reference when it can report this function. Otherwise, uses the first compatible device that reports the value.'
                     paragraph 'Companion-created devices are excluded as direct targets to prevent loops.'
                 }
             }
-            if (settings.mode!='universal' || universalChoice().kind) section('Rotation behavior') {
+            if (settings.mode!='relative' && (settings.mode!='universal' || universalChoice().kind)) section('Rotation behavior') {
                 if (settings.mode != 'relative') {
                     if (!(settings.mode in ['scene','fan']) && !(settings.mode=='universal' && universalEnum())) {
                         if (settings.mode=='universal') paragraph 'Confirm the minimum, maximum and increment in the target command’s native units, especially after changing the target or property.'
                         input 'minValue','decimal',title:'Minimum',defaultValue:s.min,required:true
-                        input 'maxValue','decimal',title:settings.mode=='universal'?'Maximum (target command units)':'Maximum (Hubitat hue uses 0–100)',defaultValue:s.max,required:true
+                        input 'maxValue','decimal',title:settings.mode=='universal'?'Maximum (command units)':'Maximum',defaultValue:s.max,required:true
                         input 'increment','decimal',title:'Output increment',defaultValue:s.step,required:true
                     }
                     input 'sensitivity','decimal',title:'Value change per Hue rotation step',defaultValue:s.scale,required:true
@@ -431,14 +457,21 @@ def mainPage() {
                     }
                     input 'wrap','bool',title:'Wrap maximum back to minimum',defaultValue:settings.mode in ['hue','scene'] || (settings.mode=='universal' && settings.universalCommand=='setHue')
                     input 'reverse','bool',title:'Reverse direction',defaultValue:false
+                }
+            }
+            if (settings.mode!='relative' && (settings.mode!='universal' || universalChoice().kind)) section('Command delivery and rotation stop') {
                     if (direct()) {
                         input 'timing','enum',title:'When to update devices',options:[live:'While turning (rate limited)',final:'When rotation stops'],defaultValue:settings.mode in ['blinds','scene'] ? 'final':'live'
                         input 'intervalMs','number',title:'Minimum interval between direct commands (ms)',range:'100..5000',defaultValue:250,required:true
                     }
                     input 'idleMs','number',title:'Rotation stop timeout (ms)',range:'300..5000',defaultValue:700,required:true
-                } else { input 'reverse','bool',title:'Reverse signed movement',defaultValue:false; paragraph 'Every rotation report produces a signed value, even if identical to the last report.' }
             }
+            if (settings.mode=='relative') section('Signed movement') { input 'reverse','bool',title:'Reverse signed movement',defaultValue:false }
 
+            section(hideable:true,hidden:true,'Restore starting settings') {
+                input 'restoreStartingSettings','button',title:'Restore controller defaults for this function',submitOnChange:true
+                paragraph 'Changes this profile’s rotary settings only. Save the profile to apply them.'
+            }
             section('Status') {
                 paragraph "${virtualDevice() ? 'Virtual device: '+virtualDevice().displayName : 'Virtual device will be created on Done.'}"
                 if (usesDeviceSet()) {
@@ -694,3 +727,16 @@ void selectThis() { parent.selectProfile(getDialId(),app.id.toString()) }
 String modeName() { settings.mode }
 String fanValue(Number n) { fanSpeeds()[Math.max(0,Math.min(fanSpeeds().size()-1,n.intValue()))] }
 void externalSpeed(String speed) { int i=fanSpeeds().indexOf(speed); if (i>=0) externalValue(i) }
+
+void appButtonHandler(String name) {
+    if (name!='restoreStartingSettings' || !settings.mode) return
+    String mode=settings.mode.toString()
+    Map custom=parent.defaultsFor(mode) ?: [:]
+    Map built=parent.builtinDefaults(mode) ?: [:]
+    Map schema=parent.defaultsSchema()
+    built.each { k,v ->
+        String dest=mode=='universal' && k=='syncTarget'?'universalSync':k.toString()
+        Map entry=custom[k] ?: [type:schema[k],value:v]
+        app.updateSetting(dest,entry)
+    }
+}

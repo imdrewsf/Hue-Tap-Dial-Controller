@@ -1,6 +1,6 @@
 /*
  * HTDC Rotary Input
- * Hue Tap Dial Controller v0.4.17 beta
+ * Hue Tap Dial Controller v0.5.18 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -38,11 +38,14 @@ metadata {
         attribute 'unavailableFunctions','string'; attribute 'functionSelectionStatus','string'
         attribute 'ignoredRotationDelta','number'
         attribute 'rawButtonEvent','string'; attribute 'lastButton','number'; attribute 'buttonGesture','string'
+        attribute 'controlledDeviceSet','string'; attribute 'controlledDeviceSetId','string'
         attribute 'activeTargetId','string'; attribute 'activeTarget','string'; attribute 'availableTargets','string'
         attribute 'activeProfileSetId','string'; attribute 'activeProfileSet','string'; attribute 'availableProfileSets','string'
         command 'selectProfileSet', [[name:'Profile set name or ID*',type:'STRING']]
         command 'selectTarget', [[name:'Device set name or ID*',type:'STRING']]
         command 'selectTargetAndLayout', [[name:'Device set name or ID*',type:'STRING'],[name:'Button layout name or ID*',type:'STRING']]
+        command 'selectTemporaryLayout', [[name:'Button layout name or ID*',type:'STRING'],[name:'Inactivity seconds*',type:'NUMBER']]
+        command 'selectTemporaryDeviceAndLayout', [[name:'Device set name or ID*',type:'STRING'],[name:'Button layout name or ID*',type:'STRING'],[name:'Inactivity seconds*',type:'NUMBER']]
         command 'selectFunction', [[name:'Profile name or ID*',type:'STRING']]
         command 'testClockwise', [[name:'Steps*',type:'NUMBER']]
         command 'testCounterclockwise', [[name:'Steps*',type:'NUMBER']]
@@ -57,6 +60,13 @@ void initialize() {
     unschedule('flushDueTaps')
     state.tapPending=[:]; state.buttonHeld=[:]; state.syntheticDouble=[:]
     restoreModeTimer()
+}
+void resetControllerState() {
+    cancelModeTimeout()
+    unschedule('flushDueTaps')
+    state.tapPending=[:];state.buttonHeld=[:];state.syntheticDouble=[:]
+    updateTargets('','','None');updateProfileSets('','','Default buttons')
+    updateFunctions('','','None','');updateControlledSet('None','');markIdle()
 }
 void configureModePolicy(String action, Integer seconds, Integer doubleMs) {
     state.idlePolicy=action; state.idleSeconds=seconds; state.doubleMs=doubleMs
@@ -110,6 +120,9 @@ void updateProfileSets(String options,String id,String name) {
 void selectProfileSet(String id) { parent.selectProfileSetFromRaw(device.deviceNetworkId,id) }
 void selectTarget(String id) { parent.selectTargetFromRaw(device.deviceNetworkId,id) }
 void selectTargetAndLayout(String target,String layout) { parent.selectTargetAndLayoutFromRaw(device.deviceNetworkId,target,layout) }
+void updateControlledSet(String name,String id) { sendEvent(name:'controlledDeviceSet',value:name); sendEvent(name:'controlledDeviceSetId',value:id) }
+void selectTemporaryLayout(String id,Number seconds) { parent.selectTemporaryLayoutFromRaw(device.deviceNetworkId,id,seconds?.intValue() ?: 15) }
+void selectTemporaryDeviceAndLayout(String target,String layout,Number seconds) { parent.selectTemporaryPairFromRaw(device.deviceNetworkId,target,layout,seconds?.intValue() ?: 15) }
 void selectFunction(String id) { parent.selectFromRaw(device.deviceNetworkId,id) }
 Integer tapWindow() { Math.max(200,Math.min(2000,(state.doubleMs ?: 750) as Integer)) }
 boolean validButton(Integer n) { n!=null && n>=1 && n<=4 }
