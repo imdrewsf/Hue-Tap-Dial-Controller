@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.5.19 beta
+ * Hue Tap Dial Controller v0.5.20 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -375,7 +375,7 @@ def mainPage() {
     Map s=spec()
     String kind=profileKind()
     boolean orphanDraft=!state.createdMode && !state.profileKind && !state.copyReview
-    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.5.19 beta",install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.5.20 beta",install:true,uninstall:true) {
         section('Function profile') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: check its devices and settings, then turn off Pause and select Done. Configure its button assignments separately in the controller.'

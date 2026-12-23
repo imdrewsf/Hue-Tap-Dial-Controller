@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.5.19 beta
+ * Hue Tap Dial Controller v0.5.20 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -54,7 +54,7 @@ preferences {
 }
 
 def mainPage() {
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.19 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.20 beta',install:true,uninstall:true) {
         if (!state.ready || !state.key || state.authorizedHost != settings.bridgeHost?.trim()) {
             section('Connect your Hue Bridge') { bridgeInputs() }
         } else {
@@ -431,7 +431,8 @@ boolean validLayout(String rid,String slot) { slot=='__global__' || profileSetSl
 boolean newLayout(String rid,String slot) { (state.buttonLayoutPresets ?: []).contains("${rid}:${slot}".toString()) }
 String layoutAction(String rid,String slot,String interaction,Integer button) {
     String saved=settings[layoutActionKey(rid,slot,interaction,button)]?.toString()
-    if (saved) return saved
+    String category=settings[actionTypeKey(rid,slot,interaction,button)]?.toString()
+    if (category || saved) return resolvedSelection(category ?: selectionType(saved),saved,actionDestinationStem(rid,slot,interaction,button))
     if (slot=='__global__') return legacyButtonCell(rid,slot,interaction,button)!='—' ? '__legacy__' : '__none__'
     if (newLayout(rid,slot)) return '__main__'
     legacyButtonCell(rid,slot,interaction,button)!='—' ? '__legacy__' : '__main__'
@@ -442,17 +443,72 @@ String layoutTarget(String rid,String slot) {
     String target=settings["layoutTarget_${rid}_${slot}".toString()]?.toString()
     targetOptions(rid).containsKey(target) ? target : null
 }
-Map layoutActionOptions(String rid,String slot,String interaction,Integer button) {
-    Map choices=['__none__':'No action','__clear__':'Clear active function (lock rotary)']
-    if (targetOptions(rid)) { choices['__pair__']='Select device set AND load button layout'; choices['__temporaryPair__']='Select device set AND temporarily load button layout' }
-    if (slot!='__global__') choices['__main__']='Unconfigured (inherit Default buttons)'
-    choices['__legacy__']='Keep previous assignment (existing setup)'
-    profilesFor(rid).each { pr -> choices["function:${pr.id}".toString()]="Function: ${profileOption(pr)}".toString() }
-    if (profilesFor(rid).size()>1 || layoutAction(rid,slot,interaction,button)=='__compatible__') choices['__compatible__']='Function: choose based on device compatibility (advanced)'
-    targetOptions(rid).each { id,name -> choices["device:${id}".toString()]="Select devices: ${name}".toString() }
-    profileSetOptions(rid).each { id,name -> choices["layout:${id}".toString()]="Load layout: ${name}".toString() }
-    profileSetOptions(rid).each { id,name -> if (id!=slot) choices["temporary:${id}".toString()]="Temporarily load layout: ${name}".toString() }
+// Store the editor's action type separately from its destination. Older
+// encoded assignments remain readable until explicitly edited. Runtime and
+// copy/preview paths continue to use the original canonical action format.
+String actionTypeKey(String rid,String slot,String interaction,Integer button) {
+    "actionType_${rid}_${slot}_${interaction}_${button}".toString()
+}
+String actionDestinationStem(String rid,String slot,String interaction,Integer button) {
+    "actionDestination_${rid}_${slot}_${interaction}_${button}".toString()
+}
+String idleTypeKey(String rid,String slot) { "idleActionType_${rid}_${slot}".toString() }
+String idleDestinationStem(String rid,String slot) { "idleDestination_${rid}_${slot}".toString() }
+Map selectionPrefixes() { ['__function__':'function:','__device__':'device:','__layout__':'layout:','__temporary__':'temporary:'] }
+String selectionType(String encoded) {
+    if (!encoded) return '__none__'
+    def match=selectionPrefixes().find { kind,prefix -> encoded.startsWith(prefix) }
+    match ? match.key.toString() : encoded
+}
+String selectionDestinationKey(String stem,String kind) { (stem+'_'+kind).toString() }
+String selectionDestination(String kind,String encoded,String stem) {
+    String prefix=selectionPrefixes()[kind]
+    if (!prefix) return null
+    def value=settings[selectionDestinationKey(stem,kind)]
+    if (value!=null) return value.toString()=='__unset__' ? null : value.toString()
+    encoded?.startsWith(prefix) ? encoded.substring(prefix.length()) : null
+}
+String resolvedSelection(String kind,String encoded,String stem) {
+    String prefix=selectionPrefixes()[kind]
+    if (!prefix) return kind
+    String dest=selectionDestination(kind,encoded,stem)
+    dest ? prefix+dest : kind
+}
+Map selectionTypeOptions(boolean idle=false) {
+    Map choices=['__function__':'Select function profile','__device__':'Select device set',
+        '__layout__':'Load button layout','__pair__':'Select device set AND load button layout']
+    if (!idle) {
+        choices['__temporary__']='Temporarily load button layout'
+        choices['__temporaryPair__']='Select device set AND temporarily load button layout'
+    }
+    choices['__compatible__']='Select function based on device compatibility (advanced)'
+    choices['__clear__']='Clear active function (lock rotary)'
+    if (idle) choices['__previous__']='Return to previous button layout'
+    choices['__none__']=idle?'No action (timer disabled)':'No action'
     choices
+}
+Map layoutActionOptions(String rid,String slot,String interaction,Integer button) {
+    Map choices=selectionTypeOptions(false)
+    if (slot!='__global__') choices['__main__']='Unconfigured (inherit Default buttons)'
+    if (layoutAction(rid,slot,interaction,button)=='__legacy__' || legacyButtonCell(rid,slot,interaction,button)!='—') choices['__legacy__']='Keep previous assignment (existing setup)'
+    choices
+}
+Map destinationChoices(String rid,String kind,String slot) {
+    if (kind=='__function__') return profilesFor(rid).collectEntries { pr -> [(pr.id.toString()):profileOption(pr)] }
+    if (kind=='__device__') return targetOptions(rid)
+    if (kind=='__temporary__') return profileSetOptions(rid).findAll { id,name -> id!=slot }
+    if (kind=='__layout__') return profileSetOptions(rid)
+    [:]
+}
+void selectionDestinationInput(String rid,String slot,String kind,String encoded,String stem) {
+    if (!selectionPrefixes().containsKey(kind)) return
+    Map choices=['__unset__':'Choose…']+destinationChoices(rid,kind,slot)
+    String selected=selectionDestination(kind,encoded,stem)
+    if (selected && !choices.containsKey(selected)) choices[selected]='Unavailable selection (no action)'
+    String title=kind=='__function__'?'Function profile':kind=='__device__'?'Device set':'Button layout to load'
+    input selectionDestinationKey(stem,kind),'enum',title:title,options:choices,defaultValue:selected ?: '__unset__',required:false,submitOnChange:true
+    if (!destinationChoices(rid,kind,slot)) paragraph "No available ${title.toLowerCase()}. Create one first."
+    else if (!selected) paragraph 'Choose a destination to complete this action. Until then, it will do nothing.'
 }
 Integer temporarySeconds(String rid,String slot,String interaction,Integer button) {
     Math.max(1,Math.min(86400,(settings["temporarySeconds_${rid}_${slot}_${interaction}_${button}".toString()] ?: 15) as Integer))
@@ -474,6 +530,7 @@ String layoutActionText(String rid,String slot,String interaction,Integer button
     }
     if (choice=='__none__') return 'No action'
     if (choice=='__clear__') return 'Clear active function (lock rotary)'
+    if (selectionPrefixes().containsKey(choice)) return 'Incomplete: '+selectionTypeOptions(false)[choice]+' (choose a destination)'
     if (choice in ['__pair__','__temporaryPair__']) {
         String target=pairTarget(rid,slot,interaction,button); String dest=pairLayout(rid,slot,interaction,button)
         return validPair(rid,target,dest) ? "Devices: ${targetLabel(rid,target)} + layout: ${profileSetLabel(rid,dest)}${choice=='__temporaryPair__'?' (temporary)':''}".toString() : 'Select devices and layout (incomplete or unavailable)'
@@ -545,13 +602,15 @@ def profileSetPage(params=null) {
         section('Inactivity action') {
             Map choices=timeoutOptions(rid)
             String action=layoutIdleAction(rid,slot)
-            if (!choices.containsKey(action)) choices[action]='Unavailable action (no action)'
-            input "layoutIdleAction_${k}",'enum',title:'After rotary inactivity',options:choices,defaultValue:'__none__',required:false,submitOnChange:true
-            if (action!='__none__') input "layoutIdleSeconds_${k}",'number',title:'Inactivity timeout (seconds)',range:'1..86400',defaultValue:15,required:false,submitOnChange:true
+            String category=selectionType(action)
+            if (!choices.containsKey(category)) choices[category]='Unavailable action (no action)'
+            input idleTypeKey(rid,slot),'enum',title:'After rotary inactivity',options:choices,defaultValue:category,required:false,submitOnChange:true
+            selectionDestinationInput(rid,slot,category,settings["layoutIdleAction_${k}".toString()]?.toString(),idleDestinationStem(rid,slot))
+            if (category!='__none__') input "layoutIdleSeconds_${k}",'number',title:'Inactivity timeout (seconds)',range:'1..86400',defaultValue:15,required:false,submitOnChange:true
             if (action=='__compatible__') input "idleCompatible_${k}",'enum',title:'Candidate functions (earliest created compatible profile wins)',options:profilesFor(rid).collectEntries { [(it.id.toString()):profileOption(it)] },multiple:true,required:false,submitOnChange:true
             if (action=='__pair__') {
-                input "idleTarget_${k}",'enum',title:'Device set to select',options:targetOptions(rid),required:false,submitOnChange:true
-                input "idleLayout_${k}",'enum',title:'Button layout to load',options:profileSetOptions(rid),required:false,submitOnChange:true
+                input "idleTarget_${k}",'enum',title:'Device set to select',options:['__unset__':'Choose…']+targetOptions(rid),required:false,submitOnChange:true
+                input "idleLayout_${k}",'enum',title:'Button layout to load',options:['__unset__':'Choose…']+profileSetOptions(rid),required:false,submitOnChange:true
             }
             paragraph 'The action runs once after inactivity. A temporary activation overrides this timer for that visit.'
         }
@@ -650,20 +709,19 @@ def mappingPage(params=null) {
         (1..4).each { n ->
             section("Button ${n}") {
                 String effective=layoutAction(rid,slot,interaction,n)
+                String category=selectionType(effective)
                 Map choices=layoutActionOptions(rid,slot,interaction,n)
-                if (!choices.containsKey(effective)) choices[effective]='Unavailable saved action (no action)'
-                if (effective!='__legacy__' && legacyButtonCell(rid,slot,interaction,n)=='—') choices.remove('__legacy__')
+                if (!choices.containsKey(category)) choices[category]='Unavailable saved action (no action)'
                 paragraph "Current assignment: ${mappingStatus(rid,slot,interaction,n)}"
-                List elsewhere=profileSetOptions(rid).keySet().findAll { other -> other!=slot && actionPreview(rid,other.toString(),interaction,n).assigned }.collect { other -> "${profileSetLabel(rid,other.toString())}: ${layoutActionText(rid,other.toString(),interaction,n)}".toString() }
-
-                input layoutActionKey(rid,slot,interaction,n),'enum',title:'Action (replaces the assignment above)',options:choices,defaultValue:effective,required:false,submitOnChange:true
+                input actionTypeKey(rid,slot,interaction,n),'enum',title:'Action',options:choices,defaultValue:category,required:false,submitOnChange:true
+                selectionDestinationInput(rid,slot,category,settings[layoutActionKey(rid,slot,interaction,n)]?.toString(),actionDestinationStem(rid,slot,interaction,n))
                 if (timingWarnings(rid,slot,n)) paragraph assignmentReview(rid,slot,n)
                 if (effective in ['__pair__','__temporaryPair__']) {
-                    input pairTargetKey(rid,slot,interaction,n),'enum',title:'Device set to select',options:targetOptions(rid),required:false,submitOnChange:true
-                    input pairLayoutKey(rid,slot,interaction,n),'enum',title:'Button layout to load',options:profileSetOptions(rid),required:false,submitOnChange:true
+                    input pairTargetKey(rid,slot,interaction,n),'enum',title:'Device set to select',options:['__unset__':'Choose…']+targetOptions(rid),required:false,submitOnChange:true
+                    input pairLayoutKey(rid,slot,interaction,n),'enum',title:'Button layout to load',options:['__unset__':'Choose…']+profileSetOptions(rid),required:false,submitOnChange:true
                     if (!validPair(rid,pairTarget(rid,slot,interaction,n),pairLayout(rid,slot,interaction,n))) paragraph 'Choose both destinations. A locked destination must use its assigned device set.'
                 }
-                if (effective.startsWith('temporary:') || effective=='__temporaryPair__') {
+                if (category in ['__temporary__','__temporaryPair__']) {
                     input "temporarySeconds_${rid}_${slot}_${interaction}_${n}",'number',title:'Return after inactivity (seconds)',range:'1..86400',defaultValue:15,required:false,submitOnChange:true
                 }
                 if (effective=='__compatible__') {
@@ -936,16 +994,13 @@ void initialize() {
 Map dialOptions() { (state.dials ?: [:]).collectEntries { rid, d -> [(rid): "${d.name} (${rid.take(8)})".toString()] } }
 def rawDevice(String rid) { getChildDevice(prefix()+rid) }
 List profilesFor(String rid) { (childApps ?: []).findAll { it.getDialId() == rid && it.profileEnabled() }.sort { it.id as Long } }
-Map timeoutOptions(String rid) {
-    Map choices=['__none__':'No action (timer disabled)','__clear__':'Clear active function (lock rotary)','__previous__':'Return to previous button layout']
-    profilesFor(rid).each { pr -> choices["function:${pr.id}".toString()]="Select function: ${profileOption(pr)}".toString() }
-    targetOptions(rid).each { id,name -> choices["device:${id}".toString()]="Select devices: ${name}".toString() }
-    profileSetOptions(rid).each { id,name -> choices["layout:${id}".toString()]="Load layout: ${name}".toString() }
-    if (targetOptions(rid)) choices['__pair__']='Select device set and button layout'
-    if (profilesFor(rid)) choices['__compatible__']='Choose function based on device compatibility (advanced)'
-    choices
+Map timeoutOptions(String rid) { selectionTypeOptions(true) }
+String layoutIdleAction(String rid,String slot) {
+    String saved=settings["layoutIdleAction_${rid}_${slot}".toString()]?.toString()
+    String category=settings[idleTypeKey(rid,slot)]?.toString()
+    if (!category && !saved) return '__none__'
+    resolvedSelection(category ?: selectionType(saved),saved,idleDestinationStem(rid,slot))
 }
-String layoutIdleAction(String rid,String slot) { settings["layoutIdleAction_${rid}_${slot}".toString()]?.toString() ?: '__none__' }
 Integer layoutIdleSeconds(String rid,String slot) { Math.max(1,Math.min(86400,(settings["layoutIdleSeconds_${rid}_${slot}".toString()] ?: 15) as Integer)) }
 Integer doubleWindow(String rid) { Math.max(200, Math.min(2000, (settings["doubleMs_${rid}".toString()] ?: 750) as Integer)) }
 def defaultForProfileSet(String rid,String slot) {
@@ -1011,7 +1066,7 @@ void configureDial(String rid) {
     Map policy=layoutTimerPolicy(rid,slot)
     boolean changed=saved[rid]!=policy
     saved[rid]=policy; state.dialPolicies=saved
-    raw.configureModePolicy(policy.action=='__none__'?'keep':'action',policy.seconds as Integer,doubleWindow(rid))
+    raw.configureModePolicy((policy.action=='__none__' || selectionPrefixes().containsKey(policy.action))?'keep':'action',policy.seconds as Integer,doubleWindow(rid))
     refreshActive(rid)
     if (changed) armTimeout(rid)
     raw.checkModeTimeout()
@@ -1037,8 +1092,16 @@ void clearDefaultButtons(String rid) {
     if (!(state.dials ?: [:]).containsKey(rid)) return
     String slot='__global__'
     uiGestures().each { g -> (1..4).each { n ->
+        app.removeSetting(actionTypeKey(rid,slot,g,n as Integer))
+        selectionPrefixes().keySet().each { kind -> app.removeSetting(selectionDestinationKey(actionDestinationStem(rid,slot,g,n as Integer),kind)) }
+        app.removeSetting(layoutCompatibleKey(rid,slot,g,n as Integer))
+        app.removeSetting(pairTargetKey(rid,slot,g,n as Integer))
+        app.removeSetting(pairLayoutKey(rid,slot,g,n as Integer))
+        app.removeSetting("temporarySeconds_${rid}_${slot}_${g}_${n}".toString())
         app.updateSetting(layoutActionKey(rid,slot,g,n as Integer),[type:'enum',value:'__none__'])
     } }
+    app.removeSetting(idleTypeKey(rid,slot))
+    selectionPrefixes().keySet().each { kind -> app.removeSetting(selectionDestinationKey(idleDestinationStem(rid,slot),kind)) }
     ['layoutTarget','layoutLockDevice','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible'].each { key ->
         app.removeSetting("${key}_${rid}_${slot}".toString())
     }
@@ -1534,7 +1597,7 @@ void armTimeout(String rid) {
     rememberTimerPolicy(rid)
     Map visit=temporaryVisit(rid)
     if (visit.layout==slot) raw.armModeTimeout(visit.seconds as Integer)
-    else if (action=='__none__') raw.cancelModeTimeout()
+    else if (action=='__none__' || selectionPrefixes().containsKey(action)) raw.cancelModeTimeout()
     else raw.armModeTimeout(layoutIdleSeconds(rid,slot))
 }
 void lockDial(String rid) {
@@ -1546,7 +1609,7 @@ void lockDial(String rid) {
     if (temporaryVisit(rid)) armTimeout(rid)
 }
 void executeSelectionAction(String rid,String action,String target=null,String layout=null,boolean restartTimer=true) {
-    if (action=='__none__') return
+    if (action=='__none__' || selectionPrefixes().containsKey(action)) return
     if (action=='__previous__') { returnPreviousLayout(rid,restartTimer); return }
     if (action=='__clear__') { lockDial(rid); return }
     if (action=='__pair__') {
@@ -1572,6 +1635,7 @@ void modeTimeoutFromRaw(String dni) {
     }
     // A lock can only be cleared by an explicit function selection.
     String action=layoutIdleAction(rid,slot)
+    if (action=='__none__' || selectionPrefixes().containsKey(action)) return
     if (dialLocked(rid) && (action=='__compatible__' || action.startsWith('function:'))) return
     // One shot per inactivity period. Do not arm a destination layout's timer
     // from this automatic action, and never emit synthetic physical buttons.
@@ -1627,7 +1691,7 @@ void buttonGestureFromRaw(String dni,Integer number,String gesture) {
         inherited=true
     }
     // Resolve one action. No automatic lookup in the newly loaded layout.
-    if (action=='__none__' || action=='__main__') return
+    if (action=='__none__' || action=='__main__' || selectionPrefixes().containsKey(action)) return
     if (action=='__legacy__') {
         legacyButtonInteraction(rid,number,gesture,inherited?'main':null)
         return
@@ -1973,7 +2037,10 @@ void copyLayoutSettings(String rid,String from,String destRid,String to,Map targ
     ['retainDevice','retainLayout','layoutLockDevice'].each { key -> copyPref("${key}_${a}","${key}_${b}",'bool') }
     copyPref("layoutTarget_${a}","layoutTarget_${b}",'enum',{ v -> v=='__keep__'?v:(remapId(v.toString(),targets,across) ?: '__keep__') })
     copyPref("layoutLoadFunction_${a}","layoutLoadFunction_${b}",'enum',{ v -> remapId(v.toString(),profiles,across) ?: '__none__' })
-    copyPref("layoutIdleAction_${a}","layoutIdleAction_${b}",'enum',{ v -> remapAction(v.toString(),targets,layouts,profiles,across) })
+    String copiedIdle=remapAction(layoutIdleAction(rid,from),targets,layouts,profiles,across)
+    app.removeSetting(idleTypeKey(destRid,to))
+    selectionPrefixes().keySet().each { kind -> app.removeSetting(selectionDestinationKey(idleDestinationStem(destRid,to),kind)) }
+    app.updateSetting("layoutIdleAction_${b}".toString(),[type:'enum',value:copiedIdle])
     copyPref("layoutIdleSeconds_${a}","layoutIdleSeconds_${b}",'number')
     copyPref("idleTarget_${a}","idleTarget_${b}",'enum',{ v -> remapId(v.toString(),targets,across) })
     copyPref("idleLayout_${a}","idleLayout_${b}",'enum',{ v -> remapId(v.toString(),layouts,across) })
@@ -1995,13 +2062,15 @@ void copyLayoutSettings(String rid,String from,String destRid,String to,Map targ
             }
         }
         if (from=='__global__' && to!='__global__' && action=='__main__') action='__none__'
+        app.removeSetting(actionTypeKey(destRid,to,g,n as Integer))
+        selectionPrefixes().keySet().each { kind -> app.removeSetting(selectionDestinationKey(actionDestinationStem(destRid,to,g,n as Integer),kind)) }
         app.updateSetting(layoutActionKey(destRid,to,g,n as Integer),[type:'enum',value:remapAction(action,targets,layouts,profiles,across)])
         List mapped=ids.collect { remapId(it,profiles,across) }.findAll { it }
         if (mapped) app.updateSetting(layoutCompatibleKey(destRid,to,g,n as Integer),[type:'enum',value:mapped])
         String t=remapId(pairT,targets,across);String l=remapId(pairL,layouts,across)
         if (t) app.updateSetting(pairTargetKey(destRid,to,g,n as Integer),[type:'enum',value:t])
         if (l) app.updateSetting(pairLayoutKey(destRid,to,g,n as Integer),[type:'enum',value:l])
-        if (action.startsWith('temporary:') || action=='__temporaryPair__') app.updateSetting("temporarySeconds_${destRid}_${to}_${g}_${n}".toString(),[type:'number',value:temporarySeconds(rid,from,g,n as Integer)])
+        if (action.startsWith('temporary:') || action in ['__temporary__','__temporaryPair__']) app.updateSetting("temporarySeconds_${destRid}_${to}_${g}_${n}".toString(),[type:'number',value:temporarySeconds(rid,from,g,n as Integer)])
     } }
 }
 boolean emptyDial(String rid) {
@@ -2090,7 +2159,7 @@ def maintenancePage(params=null) {
     }
 }
 void clearDialPreferences(String rid) {
-    List prefixes=['targetCount','targetName','targetPicker','targetReference','targetMembers','targetProfileSet','targetButton','targetGesture','profileSetCount','profileSetName','profileSetButton','profileSetGesture','profileSetMapCount','profileSetMapButton','profileSetMapGesture','profileSetMapProfile','profileSetCell','standardCell','layoutAction','layoutCompatible','layoutTarget','layoutLockDevice','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible','pairTarget','pairLayout','temporarySeconds','defaultTarget','defaultProfileSet','doubleMs','uiPreviewSet','setupStyle','duplicateSource','dialCopyDestination','duplicateChoice','duplicateName','removeProfileChoice']
+    List prefixes=['targetCount','targetName','targetPicker','targetReference','targetMembers','targetProfileSet','targetButton','targetGesture','profileSetCount','profileSetName','profileSetButton','profileSetGesture','profileSetMapCount','profileSetMapButton','profileSetMapGesture','profileSetMapProfile','profileSetCell','standardCell','layoutAction','actionType','actionDestination','idleActionType','idleDestination','layoutCompatible','layoutTarget','layoutLockDevice','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible','pairTarget','pairLayout','temporarySeconds','defaultTarget','defaultProfileSet','doubleMs','uiPreviewSet','setupStyle','duplicateSource','dialCopyDestination','duplicateChoice','duplicateName','removeProfileChoice']
     settings.keySet().collect { it.toString() }.findAll { key -> prefixes.any { pp -> key==pp+'_'+rid || key.startsWith(pp+'_'+rid+'_') } || ['fixed','dynamic','virtual','target','profile'].any { kind -> key.startsWith(draftKey(rid,kind,'')) } }.each { app.removeSetting(it) }
     Map records=state.configuredSets ?: [:]
     ['target','profile'].each { kind ->
