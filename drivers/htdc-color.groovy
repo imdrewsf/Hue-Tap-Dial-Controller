@@ -1,6 +1,6 @@
 /*
  * HTDC Color
- * Hue Tap Dial Controller v0.5.20 beta
+ * Hue Tap Dial Controller v0.5.22 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *

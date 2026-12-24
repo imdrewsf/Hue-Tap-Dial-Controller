@@ -1,6 +1,6 @@
 /*
  * HTDC Bridge Listener
- * Hue Tap Dial Controller v0.5.20 beta
+ * Hue Tap Dial Controller v0.5.22 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -42,7 +42,7 @@ void refresh() { startListener() }
 void startListener() {
     Map cfg = parent?.connectionConfig()
     if (!cfg?.key || !cfg?.host || !cfg.enabled) { stopListener(); return }
-    state.wanted = true
+    state.wanted = true; state.connected=false
     unschedule('retry'); unschedule('failed')
     sendEvent(name:'connectionStatus', value:'connecting')
     try {
@@ -52,22 +52,24 @@ void startListener() {
     } catch (Exception ex) { failed() }
 }
 void stopListener() {
-    state.wanted = false; unschedule()
+    state.wanted = false; state.connected=false; unschedule()
     try { interfaces.eventStream.close() } catch (Exception ignored) { }
     sendEvent(name:'connectionStatus',value:'disconnected')
 }
 void eventStreamStatus(String status) {
     if (!state.wanted) return
     if (status.startsWith('START:')) connected()
-    else if (status.startsWith('STOP:') || status.startsWith('ERROR:')) runIn(8,'failed')
+    else if (status.startsWith('STOP:') || status.startsWith('ERROR:')) { state.connected=false; runIn(8,'failed') }
 }
 void connected() {
-    if (!state.wanted) return
+    if (!state.wanted || state.connected==true) return
+    state.connected=true
     unschedule('failed'); unschedule('retry'); state.delay = 4
     if (device.currentValue('connectionStatus') != 'connected') sendEvent(name:'connectionStatus',value:'connected')
 }
 void failed() {
     if (!state.wanted) return
+    state.connected=false
     sendEvent(name:'connectionStatus',value:'disconnected')
     int delay = Math.min(300, (state.delay ?: 4) as Integer)
     state.delay = delay * 2

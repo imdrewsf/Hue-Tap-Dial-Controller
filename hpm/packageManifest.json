@@ -2,10 +2,10 @@
   "packageName": "Hue Tap Dial Controller",
   "minimumHEVersion": "2.3.9",
   "author": "Andrew Peck",
-  "version": "0.5.20",
-  "dateReleased": "2026-12-22",
+  "version": "0.5.22",
+  "dateReleased": "2026-12-23",
   "documentationLink": "https://github.com/imdrewsf/Hue-Tap-Dial-Controller",
-  "releaseNotes": "Separate action and destination selectors for buttons and inactivity, retaining existing assignments and device set synchronization reference settings. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License.",
+  "releaseNotes": "Faster device and function routing, on-demand synchronization reference reads, deferred inactive profile refresh, reduced event and timer churn, processing-time diagnostics. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License. SPDX-License-Identifier: MIT.",
   "apps": [
     {
       "id": "5198841b-8587-553e-99ba-19e8f4ddeb9b",
