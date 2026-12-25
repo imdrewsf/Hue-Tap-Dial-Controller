@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.5.22 beta
+ * Hue Tap Dial Controller v0.5.23 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -55,7 +55,7 @@ preferences {
 
 def mainPage() {
     migrateDeviceSelections()
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.22 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.23 beta',install:true,uninstall:true) {
         if (!state.ready || !state.key || state.authorizedHost != settings.bridgeHost?.trim()) {
             section('Connect your Hue Bridge') { bridgeInputs() }
         } else {
@@ -1237,10 +1237,10 @@ void removeConfiguredSet(String rid,String kind,String slot) {
         state.buttonLayoutPresets=(state.buttonLayoutPresets ?: []).findAll { it!="${rid}:${slot}".toString() }
     }
     if (kind=='target') {
-        String key=nativeSetKey(rid,slot)
-        app.removeSetting(key);app.removeSetting(memberKey(rid,slot))
-        state.nativeDeviceSets=(state.nativeDeviceSets ?: []).findAll { it!=key }
-        state.deviceSetMigrationFailures=(state.deviceSetMigrationFailures ?: []).findAll { it!=key }
+        String nativeKey=nativeSetKey(rid,slot)
+        app.removeSetting(nativeKey);app.removeSetting(memberKey(rid,slot))
+        state.nativeDeviceSets=(state.nativeDeviceSets ?: []).findAll { it!=nativeKey }
+        state.deviceSetMigrationFailures=(state.deviceSetMigrationFailures ?: []).findAll { it!=nativeKey }
         Map members=state.deviceMembership ?: [:];members.remove(memberKey(rid,slot));state.deviceMembership=members
         String ref=targetReferenceSettingKey(rid,slot);app.removeSetting(ref)
         Map refs=state.deviceReferenceDefaults ?: [:];refs.remove(ref);state.deviceReferenceDefaults=refs

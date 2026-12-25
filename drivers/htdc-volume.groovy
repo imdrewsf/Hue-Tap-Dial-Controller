@@ -1,6 +1,6 @@
 /*
  * HTDC Volume
- * Hue Tap Dial Controller v0.5.22 beta
+ * Hue Tap Dial Controller v0.5.23 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
