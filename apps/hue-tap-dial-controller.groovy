@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.5.21 beta
+ * Hue Tap Dial Controller v0.5.22 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -55,7 +55,7 @@ preferences {
 
 def mainPage() {
     migrateDeviceSelections()
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.21 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.22 beta',install:true,uninstall:true) {
         if (!state.ready || !state.key || state.authorizedHost != settings.bridgeHost?.trim()) {
             section('Connect your Hue Bridge') { bridgeInputs() }
         } else {
@@ -89,7 +89,7 @@ void bridgeInputs() {
         paragraph "Discovered rotary devices: ${(state.dials ?: [:]).size()}"
         if (state.excludedDials) input 'restoreDials','button',title:'Rediscover removed Tap Dials',submitOnChange:true
         input 'enabled','bool',title:'Enable event listener',defaultValue:true,submitOnChange:true
-        input 'debugLogging','bool',title:'Log incoming rotary and button reports',defaultValue:false,submitOnChange:true
+        input 'debugLogging','bool',title:'Log incoming rotary and button reports and processing times',defaultValue:false,submitOnChange:true
         paragraph "Event stream: ${bridgeDevice()?.currentValue('connectionStatus') ?: 'Save this app to start'}"
         input 'reconnect','button',title:'Reconnect event stream'
     }
@@ -438,15 +438,15 @@ String layoutAction(String rid,String slot,String interaction,Integer button) {
     String saved=settings[layoutActionKey(rid,slot,interaction,button)]?.toString()
     String category=settings[actionTypeKey(rid,slot,interaction,button)]?.toString()
     if (category || saved) return resolvedSelection(category ?: selectionType(saved),saved,actionDestinationStem(rid,slot,interaction,button))
-    if (slot=='__global__') return legacyButtonCell(rid,slot,interaction,button)!='—' ? '__legacy__' : '__none__'
+    if (slot=='__global__') return hasLegacyButtonAction(rid,slot,interaction,button) ? '__legacy__' : '__none__'
     if (newLayout(rid,slot)) return '__main__'
-    legacyButtonCell(rid,slot,interaction,button)!='—' ? '__legacy__' : '__main__'
+    hasLegacyButtonAction(rid,slot,interaction,button) ? '__legacy__' : '__main__'
 }
 boolean layoutDeviceLocked(String rid,String slot) { def target=settings["layoutTarget_${rid}_${slot}".toString()];target && target!='__keep__' && settings["layoutLockDevice_${rid}_${slot}".toString()]==true }
 String layoutTarget(String rid,String slot) {
     if (!validLayout(rid,slot)) return null
     String target=settings["layoutTarget_${rid}_${slot}".toString()]?.toString()
-    targetOptions(rid).containsKey(target) ? target : null
+    target && slotDevices(rid,target) ? target : null
 }
 // Store the editor's action type separately from its destination. Older
 // encoded assignments remain readable until explicitly edited. Runtime and
@@ -743,6 +743,18 @@ def mappingPage(params=null) {
         }
     }
 }
+// Runtime check only. Do not build a display string or resolve profile names.
+boolean hasLegacyButtonAction(String rid,String slot,String gesture,Integer button) {
+    if (targetSlots(rid).any { targetButton(rid,it)==button && targetGesture(rid,it)==gesture && slotDevices(rid,it) }) return true
+    if (profileSetSlots(rid).any { profileSetButton(rid,it)==button && profileSetGesture(rid,it)==gesture }) return true
+    String id=cellProfile(rid,slot,gesture,button)
+    if (id=='__none__') return false
+    if (id!='0') return true
+    def explicit=settings[standardKey(rid,gesture,button)]
+    if (explicit!=null) return !standardProfileIds(rid,gesture,button).isEmpty()
+    Map index=(state.legacyShortcutIndex ?: [:])[rid]
+    index!=null ? !!index["${gesture}:${button}".toString()] : !standardProfileIds(rid,gesture,button).isEmpty()
+}
 // Describe the old execution chain for unconverted cells only.
 String legacyButtonCell(String rid,String preview,String gesture,Integer button) {
     List lines=[]
@@ -797,7 +809,7 @@ def dialBehaviorPage(params=null) {
         }
         section('Button timing') {
             input "doubleMs_${rid}",'number',title:'Double-tap recognition window (ms)',range:'200..2000',defaultValue:750,required:false,submitOnChange:true
-            paragraph 'Turning the dial after a short release commits a pending single push immediately.'
+            paragraph 'A single push waits for the double-tap window unless the dial is turned or another button is pressed. Try 300 to 400 ms for a faster response if you can still double tap comfortably. Immediate press is faster but also runs on holds and double taps.'
         }
         section('Status') {
             def raw=rawDevice(rid)
@@ -1006,6 +1018,12 @@ void initialize() {
 Map dialOptions() { (state.dials ?: [:]).collectEntries { rid, d -> [(rid): "${d.name} (${rid.take(8)})".toString()] } }
 def rawDevice(String rid) { getChildDevice(prefix()+rid) }
 List profilesFor(String rid) { (childApps ?: []).findAll { it.getDialId() == rid && it.profileEnabled() }.sort { it.id as Long } }
+// The ID is local metadata. Avoid calling every child app for a known ID.
+def profileById(String rid,String id) {
+    if (!id || id.startsWith('__')) return null
+    def pr=(childApps ?: []).find { it.id.toString()==id }
+    pr && pr.getDialId()==rid && pr.profileEnabled() ? pr : null
+}
 Map timeoutOptions(String rid) { selectionTypeOptions(true) }
 String layoutIdleAction(String rid,String slot) {
     String saved=settings["layoutIdleAction_${rid}_${slot}".toString()]?.toString()
@@ -1029,22 +1047,57 @@ boolean dialWaiting(String rid) { rawDevice(rid)?.currentValue('activeProfileId'
 def activeProfile(String rid) {
     String selected = rawDevice(rid)?.currentValue('activeProfileId')?.toString()
     if (selected in ['__locked__','__incompatible__','__waiting__']) return null
-    def found = profilesFor(rid).find { it.id.toString() == selected }
+    def found = profileById(rid,selected)
     found && found.availableForTarget() ? found : null
 }
-void publishSelection(String rid, selected, boolean locked=false, boolean incompatible=false, boolean waiting=false) {
+void publishSelection(String rid, selected, boolean locked=false, boolean incompatible=false, boolean waiting=false, boolean refreshOptions=true) {
     def raw = rawDevice(rid); if (!raw) return
-    List p = profilesFor(rid)
-    List available = []; List unavailable = []
-    p.each { pr -> if (pr.availableForTarget()) available << pr; else unavailable << pr }
     String id = locked ? '__locked__' : (waiting ? '__waiting__' : (incompatible ? '__incompatible__' : (selected?.id?.toString() ?: '')))
     String name = (locked || waiting) ? 'Disabled — select function' : (incompatible ? 'Disabled — select compatible function' : (selected?.profileName() ?: 'None'))
-    raw.updateControlledSet(selected?.usesDeviceSet() ? (targetOptions(rid)[selected.outputSetId()] ?: 'None') : 'None',selected?.usesDeviceSet() ? (selected.outputSetId() ?: '') : '')
-    raw.updateFunctions(available.collect { "${it.id}: ${it.profileName()}" }.join(' | '), id, name, unavailable.collect { "${it.id}: ${it.profileName()}" }.join(' | '))
+    String set=selected?.usesDeviceSet() ? selected.outputSetId() : null
+    raw.updateControlledSet(set ? targetLabel(rid,set) : 'None',set ?: '')
+    raw.updateActiveFunction(id,name)
+    if (refreshOptions) publishFunctionOptions(rid)
+}
+void publishFunctionOptions(String rid) {
+    def raw=rawDevice(rid); if (!raw) return
+    List available=[]; List unavailable=[]
+    profilesFor(rid).each { pr ->
+        String label="${pr.id}: ${pr.profileName()}".toString()
+        if (pr.availableForTarget()) available << label; else unavailable << label
+    }
+    raw.updateFunctionOptions(available.join(' | '),unavailable.join(' | '))
+}
+// Device selection only prepares the active function. Refresh the other
+// companion values and descriptive lists after the dial has gone quiet.
+Map deferredSelectionRefreshFromRaw(String dni,Map work=null) {
+    String rid=dialIdFromDni(dni)
+    if (!rid || settings.enabled==false || state.maintenanceBusy==true || !(state.dials ?: [:]).containsKey(rid)) return null
+    def raw=rawDevice(rid); if (!raw) return null
+    // Process just one profile per scheduler invocation so a new interaction
+    // never waits behind a long batch of background synchronization calls.
+    if (work==null) work=[remaining:profilesFor(rid).collect { it.id.toString() },available:[],unavailable:[]]
+    List remaining=work.remaining ?: []
+    if (remaining) {
+        String id=remaining.remove(0).toString()
+        def pr=profileById(rid,id)
+        if (pr) {
+            String selected=raw.currentValue('activeProfileId')?.toString()
+            try {
+                if (id!=selected && pr.usesSharedTarget()) pr.sharedTargetChanged()
+                String label="${id}: ${pr.profileName()}".toString()
+                if (pr.availableForTarget()) work.available << label;else work.unavailable << label
+            } catch(Exception ex) { log.warn "HTDC background profile sync failed: ${ex.message}" }
+        }
+    }
+    if (remaining) { work.remaining=remaining;return work }
+    raw.updateFunctionOptions(work.available.join(' | '),work.unavailable.join(' | '))
+    null
 }
 void blockIncompatible(String rid, String reason) {
     def raw = rawDevice(rid); if (!raw) return
-    publishSelection(rid,null,false,true)
+    publishSelection(rid,null,false,true,false)
+    raw.requestSelectionRefresh()
     raw.markIdle()
     raw.reportFunctionSelection(reason)
 }
@@ -1054,7 +1107,7 @@ void refreshActive(String rid) {
     if (dialLocked(rid)) { publishSelection(rid,null,true); return }
     if (dialWaiting(rid)) { publishSelection(rid,null,false,false,true); return }
     if (dialIncompatible(rid)) { publishSelection(rid,null,false,true); return }
-    def configured=profilesFor(rid).find { it.id.toString()==stored }
+    def configured=profileById(rid,stored)
     if (configured && !configured.availableForTarget()) {
         configured.discardPendingRotation()
         blockIncompatible(rid,"${configured.profileName()} is unavailable for its device set.")
@@ -1069,10 +1122,12 @@ Map layoutTimerPolicy(String rid,String slot) {
 }
 void rememberTimerPolicy(String rid) {
     Map saved=state.dialPolicies ?: [:]
-    saved[rid]=layoutTimerPolicy(rid,selectedProfileSet(rid)); state.dialPolicies=saved
+    Map policy=layoutTimerPolicy(rid,selectedProfileSet(rid))
+    if (saved[rid]!=policy) { saved[rid]=policy; state.dialPolicies=saved }
 }
 void configureDial(String rid) {
     def raw=rawDevice(rid); if (!raw) return
+    rebuildLegacyShortcutIndex(rid)
     String slot=selectedProfileSet(rid)
     Map saved=state.dialPolicies ?: [:]
     Map policy=layoutTimerPolicy(rid,slot)
@@ -1083,7 +1138,29 @@ void configureDial(String rid) {
     if (changed) armTimeout(rid)
     raw.checkModeTimeout()
 }
-void profileChanged(String rid) { if (rid) refreshActive(rid) }
+void profileChanged(String rid) { if (rid) { rebuildLegacyShortcutIndex(rid);rebuildReferenceIndex();refreshActive(rid) } }
+void rebuildLegacyShortcutIndex(String rid) {
+    Map indexes=state.legacyShortcutIndex ?: [:]
+    Map keys=[:]
+    allProfilesFor(rid).each { pr ->
+        int n=pr.selectionButton()
+        if (n in (1..4)) keys["${pr.selectionGesture()}:${n}".toString()]=true
+    }
+    indexes[rid]=keys;state.legacyShortcutIndex=indexes
+}
+void rebuildReferenceIndex() {
+    Map index=[:]
+    (childApps ?: []).each { pr ->
+        if (pr.profileEnabled()) {
+            try {
+                pr.referenceEventAttributes().each { attr ->
+                    List ids=index[attr] ?: [];ids << pr.id.toString();index[attr]=ids
+                }
+            } catch(Exception ex) { List ids=index['*'] ?: [];ids << pr.id.toString();index['*']=ids;log.warn "HTDC could not index a profile for feedback: ${ex.message}" }
+        }
+    }
+    state.referenceIndex=index
+}
 // Shared target sets use the parent app's authorized device selections. Slot IDs
 // are stable numbers; labels can change without changing the assignment.
 // Preserve the existing numeric IDs and settings on upgrade. Explicit lists
@@ -1331,12 +1408,9 @@ Map targetOptions(String rid) { targetSlots(rid).findAll { slotDevices(rid,it) }
 Integer targetButton(String rid,String slot) { (settings["targetButton_${rid}_${slot}".toString()] ?: '0') as Integer }
 String targetGesture(String rid,String slot) { settings["targetGesture_${rid}_${slot}".toString()]?.toString() ?: 'push' }
 String selectedTarget(String rid) {
-    Map opts=targetOptions(rid)
     def stored=rawDevice(rid)?.currentValue('activeTargetId')
-    String saved=stored?.toString()
-    if (stored!=null) return opts.containsKey(saved) ? saved : ''
-    String preferred=settings["defaultTarget_${rid}".toString()]?.toString()
-    opts.containsKey(preferred) ? preferred : ''
+    String slot=stored!=null ? stored.toString() : settings["defaultTarget_${rid}".toString()]?.toString()
+    slot && slotDevices(rid,slot) ? slot : ''
 }
 List selectedTargetDevices(String rid) { slotDevices(rid,selectedTarget(rid)) }
 // The preference belongs to a dial and set, not to an individual function.
@@ -1357,6 +1431,19 @@ String targetReferenceId(String rid,String slot) {
     slotDevices(rid,slot).any { it.id.toString()==preferred } ? preferred : null
 }
 String selectedTargetKey(String rid) { targetSetKey(rid,selectedTarget(rid)) }
+Map profileTargetContext(String rid,String fixedSlot,boolean dynamic) {
+    String slot=fixedSlot
+    if (dynamic) {
+        def stored=rawDevice(rid)?.currentValue('activeTargetId')
+        slot=stored!=null ? stored.toString() : settings["defaultTarget_${rid}".toString()]?.toString()
+    }
+    List devices=slot ? slotDevices(rid,slot) : []
+    if (!slot || !targetSlots(rid).contains(slot) || (dynamic && !devices)) return [key:'',devices:[],referenceId:null]
+    String prefKey=targetReferenceSettingKey(rid,slot)
+    String preferred=(settings[prefKey] ?: (state.deviceReferenceDefaults ?: [:])[prefKey])?.toString()
+    [key:"${slot}:${devices.collect { it.id.toString() }.sort().join(',')}".toString(),devices:devices,
+        referenceId:preferred && preferred!='__auto__' && devices.any { it.id.toString()==preferred } ? preferred : null]
+}
 String targetSetKey(String rid,String slot) {
     slot && targetSlots(rid).contains(slot) ? "${slot}:${slotDevices(rid,slot).collect { it.id.toString() }.sort().join(',')}".toString() : ''
 }
@@ -1438,9 +1525,8 @@ String defaultProfileSet(String rid) {
     profileSetOptions(rid).containsKey(slot) ? slot : '__global__'
 }
 String selectedProfileSet(String rid) {
-    Map opts=profileSetOptions(rid)
     String saved=rawDevice(rid)?.currentValue('activeProfileSetId')?.toString()
-    opts.containsKey(saved) ? saved : defaultProfileSet(rid)
+    validLayout(rid,saved) ? saved : defaultProfileSet(rid)
 }
 
 void publishProfileSet(String rid,String slot) {
@@ -1474,12 +1560,14 @@ boolean compatibleWithSet(pr,String target) { pr && pr.availableForDeviceSet(tar
 String mappedFunctionAt(String rid,String slot,String gesture,Integer number,String target=null) {
     List ids=mappedIdsAt(rid,slot,gesture,number)
     String chosen=target==null?selectedTarget(rid):target
-    profilesFor(rid).find { ids.contains(it.id.toString()) && compatibleWithSet(it,chosen) }?.id?.toString()
+    if (!ids) return null
+    ids.collect { profileById(rid,it.toString()) }.findAll { it }.sort { it.id as Long }.find { compatibleWithSet(it,chosen) }?.id?.toString()
 }
 def eligibleDefault(String rid,String layout,String target) {
     String id=settings["layoutLoadFunction_${rid}_${layout}".toString()]?.toString()
     if (!id || id=='__none__') return null
-    profilesFor(rid).find { it.id.toString()==id && compatibleWithSet(it,target) }
+    def pr=profileById(rid,id)
+    compatibleWithSet(pr,target)?pr:null
 }
 def retainedFunction(String rid,old,String previousLayout,String layout,String previousTarget,String target,boolean layoutChanged) {
     if (!old || !compatibleWithSet(old,target)) return null
@@ -1513,11 +1601,11 @@ void rememberPreviousLayout(String rid,String slot) {
 
 void changeSelection(String rid,String target,String layout,boolean restartTimer=true,boolean forceLoad=false,boolean automaticDevice=false,boolean blockFunction=false) {
     def raw=rawDevice(rid); if (!raw || !validLayout(rid,layout)) return
-    if (target && !targetOptions(rid).containsKey(target)) { raw.reportFunctionSelection('Device set unavailable.');return }
+    if (target && !slotDevices(rid,target)) { raw.reportFunctionSelection('Device set unavailable.');return }
     String previousTarget=raw.currentValue('activeTargetId')?.toString() ?: ''
     String previousLayout=raw.currentValue('activeProfileSetId')?.toString()
     String oldId=raw.currentValue('activeProfileId')?.toString()
-    def old=profilesFor(rid).find { it.id.toString()==oldId }
+    def old=profileById(rid,oldId)
     target=target ?: ''
     boolean layoutChanged=previousLayout!=layout || forceLoad
     boolean deviceLocked=layoutDeviceLocked(rid,layout)
@@ -1531,7 +1619,7 @@ void changeSelection(String rid,String target,String layout,boolean restartTimer
     }
     boolean locked=dialLocked(rid)
     if (!layoutChanged && previousTarget==target) {
-        refreshActive(rid)
+        if (old && !old.availableForTarget()) refreshActive(rid)
         if (restartTimer) armTimeout(rid)
         return
     }
@@ -1545,24 +1633,27 @@ void changeSelection(String rid,String target,String layout,boolean restartTimer
         if (previousLayout!=layout) rememberPreviousLayout(rid,previousLayout)
         setTemporaryVisit(rid,[:])
     }
-    if (deviceChanged) profilesFor(rid).findAll { it.usesSharedTarget() }.each { finishProfile(it) }
-    if (old && (!deviceChanged || !old.usesSharedTarget())) finishProfile(old)
+    // Only the previously active profile can have a rotary burst to finish.
+    // Other direct commands flush immediately; their stale pending key is
+    // checked again before any scheduled output.
+    if (old) finishProfile(old)
     raw.cancelModeTimeout()
-    publishTarget(rid,target)
-    publishProfileSet(rid,layout)
-    if (deviceChanged) profilesFor(rid).findAll { it.usesSharedTarget() }.each { it.sharedTargetChanged() }
-    if (locked && !chosen) publishSelection(rid,null,true)
+    if (deviceChanged) raw.updateTargetSelection(target,target ? targetLabel(rid,target) : 'None')
+    if (layoutChanged) raw.updateLayoutSelection(layout,profileSetLabel(rid,layout))
+    if (deviceChanged) raw.requestSelectionRefresh()
+    else raw.touchSelectionRefresh()
+    if (locked && !chosen) publishSelection(rid,null,true,false,false,false)
     else if (chosen && chosen.availableForTarget()) {
-        publishSelection(rid,chosen)
+        publishSelection(rid,chosen,false,false,false,false)
         chosen.onSelected()
         raw.reportFunctionSelection(retained?"Retained ${chosen.profileName()}":"Selected ${chosen.profileName()} (layout default)")
     } else {
-        publishSelection(rid,null,false,false,true)
+        publishSelection(rid,null,false,false,true,false)
         raw.markIdle()
         raw.reportFunctionSelection('Select a function for the current devices and layout.')
     }
+    rememberTimerPolicy(rid)
     if (restartTimer) armTimeout(rid)
-    else rememberTimerPolicy(rid)
 }
 void activateProfileSet(String rid,String slot) { changeSelection(rid,selectedTarget(rid),slot) }
 void configureProfileSetSelection(String rid) {
@@ -1574,7 +1665,7 @@ void configureProfileSetSelection(String rid) {
     starts[rid]=configured; state.startingLayouts=starts
     if (!validLayout(rid,current) || changed) selectLayout(rid,configured,true)
     else if (layoutDeviceLocked(rid,current) && layoutTarget(rid,current)!=selectedTarget(rid)) selectLayout(rid,current,true)
-    else publishProfileSet(rid,current)
+    publishProfileSet(rid,selectedProfileSet(rid))
 }
 String resolveProfileSet(String rid,String identifier) {
     if (identifier?.equalsIgnoreCase('Default buttons') || identifier?.equalsIgnoreCase('Global assignments') || identifier?.equalsIgnoreCase('Standard button assignments') || identifier?.equalsIgnoreCase('Main layout') || identifier?.equalsIgnoreCase('Main button layout')) return '__global__'
@@ -1633,12 +1724,13 @@ void returnPreviousLayout(String rid,boolean restartTimer=false) {
 }
 
 String resolveTarget(String rid,String identifier) {
+    if (identifier && slotDevices(rid,identifier)) return identifier
     Map opts=targetOptions(rid)
-    if (opts.containsKey(identifier)) return identifier
     List matches=opts.findAll { id,name -> name.equalsIgnoreCase(identifier ?: '') }.keySet().toList()
     matches.size()==1 ? matches[0].toString() : null
 }
 void selectTarget(String rid,String identifier,String overrideProfileSet=null,boolean restartTimer=true) {
+    long started=settings.debugLogging?now():0L
     String slot=resolveTarget(rid,identifier)
     if (!slot || (overrideProfileSet && !validPair(rid,slot,overrideProfileSet))) {
         rawDevice(rid)?.reportFunctionSelection('Device set or layout unavailable. Selection unchanged.')
@@ -1646,6 +1738,7 @@ void selectTarget(String rid,String identifier,String overrideProfileSet=null,bo
     }
     String next=overrideProfileSet ?: selectedProfileSet(rid)
     changeSelection(rid,slot,next,restartTimer,!!overrideProfileSet)
+    if (settings.debugLogging) log.debug "HTDC device selection: ${now()-started} ms"
 }
 void selectTargetFromRaw(String dni,String identifier) {
     String rid=dialIdFromDni(dni); if (rid && settings.enabled!=false && state.maintenanceBusy!=true) selectTarget(rid,identifier)
@@ -1658,6 +1751,7 @@ void selectTargetAndLayoutFromRaw(String dni,String target,String layout) {
 }
 void configureTargetSubscriptions() {
     unsubscribe('dynamicTargetEvent')
+    rebuildReferenceIndex()
     List devices=(state.dials ?: [:]).keySet().collectMany { rid -> targetSlots(rid.toString()).collectMany { slot -> slotDevices(rid.toString(),slot) } }.unique { it.id.toString() }
     devices.each { t ->
         try { subscribe(t,'dynamicTargetEvent') }
@@ -1667,10 +1761,15 @@ void configureTargetSubscriptions() {
 void dynamicTargetEvent(evt) {
     if (settings.enabled==false || state.maintenanceBusy==true) return
     String id=evt.deviceId?.toString(); if (!id) return
-    (state.dials ?: [:]).keySet().each { rid ->
-        profilesFor(rid.toString()).findAll { it.usesDeviceSet() && it.outputDevices().any { t -> t.id.toString()==id } }.each {
-            it.sharedReferenceEvent(id,evt.name?.toString())
-        }
+    String attr=evt.name?.toString()
+    if (!attr) return
+    Map index=state.referenceIndex
+    // An HPM code-only update may not have run initialize yet.
+    if (index==null) { rebuildReferenceIndex();index=state.referenceIndex ?: [:] }
+    List interested=((index[attr] ?: [])+(index['*'] ?: [])).unique()
+    if (!interested) return
+    (childApps ?: []).findAll { interested.contains(it.id.toString()) }.each { pr ->
+        if (pr.profileEnabled()) pr.sharedReferenceEvent(id,attr)
     }
 }
 void finishProfile(pr) {
@@ -1680,10 +1779,11 @@ void finishProfile(pr) {
 }
 void selectProfile(String rid, String identifier,boolean restartTimer=true) {
     def raw = rawDevice(rid); if (!raw || settings.enabled==false || state.maintenanceBusy==true) return
-    List p = profilesFor(rid)
-    def selected = p.find { it.id.toString() == identifier }
+    raw.touchSelectionRefresh()
+    long started=settings.debugLogging?now():0L
+    def selected = profileById(rid,identifier)
     if (!selected) {
-        List matches = p.findAll { it.profileName().equalsIgnoreCase(identifier ?: '') }
+        List matches = profilesFor(rid).findAll { it.profileName().equalsIgnoreCase(identifier ?: '') }
         if (matches.size() == 1) selected = matches[0]
     }
     if (!selected) { log.warn "HTDC: unknown or ambiguous profile for dial ${rid}"; return }
@@ -1694,19 +1794,21 @@ void selectProfile(String rid, String identifier,boolean restartTimer=true) {
         // Rejected selection does not displace a still-compatible mode or unlock.
         return
     }
-    def old = activeProfile(rid)
+    def old = profileById(rid,raw.currentValue('activeProfileId')?.toString())
     if (old && old.id != selected.id) finishProfile(old)
-    publishSelection(rid, selected)
-    raw.reportFunctionSelection("Selected ${selected.profileName()}")
+    publishSelection(rid,selected,false,false,false,false)
     selected.onSelected()
+    raw.reportFunctionSelection("Selected ${selected.profileName()}")
     if (restartTimer) armTimeout(rid)
+    if (settings.debugLogging) log.debug "HTDC function selection: ${now()-started} ms"
 }
 void armTimeout(String rid) {
     def raw=rawDevice(rid); if (!raw) return
     String slot=selectedProfileSet(rid)
     String action=layoutIdleAction(rid,slot)
-    rememberTimerPolicy(rid)
     Map visit=temporaryVisit(rid)
+    if ((state.dialPolicies ?: [:])[rid]?.layout!=slot || (state.dialPolicies ?: [:])[rid]?.visit!=visit)
+        rememberTimerPolicy(rid)
     if (visit.layout==slot) raw.armModeTimeout(visit.seconds as Integer)
     else if (action=='__none__' || selectionPrefixes().containsKey(action)) raw.cancelModeTimeout()
     else raw.armModeTimeout(layoutIdleSeconds(rid,slot))
@@ -1715,7 +1817,7 @@ void lockDial(String rid) {
     def raw=rawDevice(rid); if (!raw) return
     finishProfile(activeProfile(rid))
     raw.cancelModeTimeout()
-    publishSelection(rid,null,true)
+    publishSelection(rid,null,true,false,false,false)
     raw.markIdle()
     if (temporaryVisit(rid)) armTimeout(rid)
 }
@@ -1761,7 +1863,7 @@ void modeTimeoutFromRaw(String dni) {
 }
 void selectFromRaw(String dni, String identifier) { String rid = dialIdFromDni(dni); if (rid && settings.enabled!=false) selectProfile(rid, identifier) }
 void selectCompatibleFunction(String rid,List ids,boolean restartTimer=true) {
-    List candidates = profilesFor(rid).findAll { ids.contains(it.id.toString()) }
+    List candidates = ids.collect { profileById(rid,it.toString()) }.findAll { it }.sort { it.id as Long }
     List available = candidates.findAll { it.availableForTarget() }
     if (available.size()>1) log.warn 'HTDC: multiple compatible functions; lowest profile ID wins.'
     if (available) selectProfile(rid,available[0].id.toString(),restartTimer)
@@ -1836,26 +1938,28 @@ void handleHueResource(Map r) {
         if (settings.debugLogging) log.debug "HTDC ${state.dials[rid].name}: ${report.action} ${rot.direction}, ${steps} steps, ${duration} ms"
         def raw = rawDevice(rid); if (!raw) return
         // A short press followed immediately by rotation is unambiguously a single tap.
+        raw.touchSelectionRefresh()
         raw.checkModeTimeout()
         raw.commitPendingTaps()
         // Recheck compatibility at input time as well as on selection, so a
         // changed device driver or edited target cannot leave an invalid mode active.
         String stored=raw.currentValue('activeProfileId')?.toString()
-        def configured=profilesFor(rid).find { it.id.toString()==stored }
-        if (configured && !configured.availableForTarget()) refreshActive(rid)
-        if (dialLocked(rid) || dialWaiting(rid) || dialIncompatible(rid)) {
-            raw.reportIgnoredRotation(delta)
-            return
-        }
-        def active = activeProfile(rid)
-        if (!active && profilesFor(rid)) {
+        if (stored in ['__locked__','__waiting__','__incompatible__']) { raw.reportIgnoredRotation(delta); return }
+        def active=profileById(rid,stored)
+        if (!active && (stored || profilesFor(rid))) {
             blockIncompatible(rid,'No active function. Select a compatible function.')
-            raw.reportIgnoredRotation(delta)
-            return
+            raw.reportIgnoredRotation(delta); return
+        }
+        long started=settings.debugLogging?now():0L
+        // rotate validates the current membership and capabilities once, and
+        // returns false if the selected profile is no longer usable.
+        if (active && !active.rotate(delta,duration,report.action.toString())) {
+            blockIncompatible(rid,'Active function no longer has a compatible device set.')
+            raw.reportIgnoredRotation(delta); return
         }
         if (active || temporaryVisit(rid)) armTimeout(rid)
-        raw.reportRotation(delta, duration, report.action.toString())
-        if (active) active.rotate(delta, duration, report.action.toString())
+        raw.reportRotation(delta,duration,report.action.toString())
+        if (settings.debugLogging) log.debug "HTDC rotary processing: ${now()-started} ms"
     } else if (r.type == 'button') {
         Map b = (state.buttons ?: [:])[rid]; if (!b) return
         String event = (r.button?.button_report?.event ?: r.button?.last_event)?.toString()
@@ -2306,6 +2410,7 @@ void clearDialPreferences(String rid) {
     state.legacySensorTargetKeys=(state.legacySensorTargetKeys ?: []).findAll { !it.toString().startsWith(rid+'_') }
     Map starts=state.startingLayouts ?: [:]; starts.remove(rid);state.startingLayouts=starts
     Map policies=state.dialPolicies ?: [:];policies.remove(rid);state.dialPolicies=policies
+    Map shortcuts=state.legacyShortcutIndex ?: [:];shortcuts.remove(rid);state.legacyShortcutIndex=shortcuts
     Map results=state.creationResults ?: [:];results.keySet().findAll { it.toString().startsWith(rid+':') }.toList().each { results.remove(it) };state.creationResults=results
     setTemporaryVisit(rid,[:]);rememberPreviousLayout(rid,null)
 }

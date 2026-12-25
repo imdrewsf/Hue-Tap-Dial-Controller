@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.5.21 beta
+ * Hue Tap Dial Controller v0.5.22 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -324,11 +324,11 @@ boolean usesDeviceSet() { direct() && settings.mode!=null }
 String outputSetId() { dynamicKind() ? parent.selectedTarget(getDialId()) : settings.fixedDeviceSet?.toString() }
 List outputDevices() { parent.slotDevices(getDialId(),outputSetId()) ?: [] }
 List sceneIndices() { (1..Math.max(1,Math.min(20,(settings.sceneCount ?: 3) as Integer))).toList() }
-def sceneDevice(Integer index) {
+def sceneDevice(Integer index,List devices=null) {
     String id=settings["sceneMember${index}"]?.toString()
-    outputDevices().find { it.id.toString()==id && it.hasCommand('on') }
+    (devices!=null?devices:outputDevices()).find { it.id.toString()==id && it.hasCommand('on') }
 }
-boolean sceneReady() { sceneIndices().every { sceneDevice(it as Integer)!=null } }
+boolean sceneReady(List devices=null) { List members=devices!=null?devices:outputDevices();sceneIndices().every { sceneDevice(it as Integer,members)!=null } }
 boolean sharedCompatible(t) {
     if (!t || t.deviceNetworkId?.startsWith('htdc-')) return false
     if (settings.mode=='universal') {
@@ -358,9 +358,19 @@ boolean availableForDeviceSet(String candidate) {
     if (!usesSharedTarget()) return settings.mode=='scene' ? sceneReady() : !sharedCandidates().isEmpty()
     (parent.slotDevices(getDialId(),candidate) ?: []).any { sharedCompatible(it) }
 }
-boolean availableForTarget() { availableForDeviceSet(usesSharedTarget()?parent.selectedTarget(getDialId()):outputSetId()) }
+boolean availableForTarget() {
+    if (!usesDeviceSet()) return true
+    Map ctx=targetContext()
+    settings.mode=='scene' ? sceneReady(ctx.devices as List) : !compatibleTargets(ctx).isEmpty()
+}
 String sharedKey() { parent.targetSetKey(getDialId(),outputSetId()) ?: '' }
 List targetsList() { usesDeviceSet() ? sharedCandidates() : [] }
+// Local per-operation snapshot. DeviceWrapper objects are never cached in
+// persistent state, and scheduled output obtains a fresh snapshot.
+Map targetContext() {
+    usesDeviceSet() ? parent.profileTargetContext(getDialId(),settings.fixedDeviceSet?.toString(),dynamicKind()) : [key:'',devices:[],referenceId:null]
+}
+List compatibleTargets(Map ctx) { (ctx.devices ?: []).findAll { sharedCompatible(it) } }
 
 def mainPage() {
     if (cancelledDraft()) return dynamicPage(name:'mainPage',title:'Profile creation cancelled',install:true,uninstall:true) {
@@ -375,7 +385,7 @@ def mainPage() {
     Map s=spec()
     String kind=profileKind()
     boolean orphanDraft=!state.createdMode && !state.profileKind && !state.copyReview
-    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.5.21 beta",install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.5.22 beta",install:true,uninstall:true) {
         section('Function profile') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: check its devices and settings, then turn off Pause and select Done. Configure its button assignments separately in the controller.'
@@ -512,7 +522,7 @@ def mainPage() {
 }
 def installed() { initialize() }
 def updated() {
-    if (usesDeviceSet() || state.sharedTargetKey!=null || settings.mode in ['blinds','universal']) { state.pending=null; state.rotating=false; state.ignoreFeedbackUntil=0L; unschedule('finishRotation'); unschedule('flushOutput') }
+    if (usesDeviceSet() || state.sharedTargetKey!=null || settings.mode in ['blinds','universal']) { state.pending=null; state.rotating=false; state.ignoreFeedbackUntil=0L; unschedule('finishRotation'); unschedule('flushOutput');clearRotationJobs() }
     else finishRotation()
     initialize()
 }
@@ -521,7 +531,7 @@ void initialize() {
     if (cancelledDraft()) return
     migrateDelivery()
     applyDraftKind()
-    unsubscribe(); unschedule(); state.pending=null; state.rotating=false
+    unsubscribe(); unschedule(); state.pending=null; state.rotating=false;state.rotationJob=false;state.outputJob=false;state.rotationDeadline=null
     if (!settings.dial || !settings.mode || !settings.profileLabel) { state.configured=false;state.error='Select a Tap Dial, function and profile name before use.';return }
     if (state.profileKind && !functionOptionsFor(profileKind()).containsKey(settings.mode)) {
         state.error='Choose a function supported by this profile type.'
@@ -579,28 +589,57 @@ BigDecimal referenceValueFor(ref) {
         return val!=null ? val as BigDecimal : null
     } catch (Exception ignored) { return null }
 }
-def referenceDevice() {
-    if (!usesDeviceSet() || settings.mode in ['scene','relative','generic']) return null
-    if (settings.mode=='universal' ? !universalSyncAttribute() : profileSetting('syncTarget')==false) return null
+boolean referenceEnabled() {
+    usesDeviceSet() && !(settings.mode in ['scene','relative','generic']) &&
+        (settings.mode=='universal' ? !!universalSyncAttribute() : profileSetting('syncTarget')!=false)
+}
+List referenceEventAttributes() {
+    if (!referenceEnabled()) return []
     String attr=spec().attr
-    List eligible=targetsList().findAll { attr && it.hasAttribute(attr) }
-    String preferred=parent.targetReferenceId(getDialId(),outputSetId())
+    attr ? (settings.mode=='brightness'?[attr,'switch']:[attr]) : []
+}
+def referenceDevice() {
+    if (!referenceEnabled()) return null
+    Map ctx=targetContext()
+    String attr=spec().attr
+    List eligible=compatibleTargets(ctx).findAll { attr && it.hasAttribute(attr) }
+    String preferred=ctx.referenceId
     eligible.find { it.id.toString()==preferred && referenceValueFor(it)!=null } ?: eligible.find { referenceValueFor(it)!=null }
 }
 void referenceChanged(evt) {
     if (state.rotating || now() < ((state.ignoreFeedbackUntil ?: 0) as Long)) return
     syncReference()
 }
-BigDecimal readReferenceValue() { referenceValueFor(referenceDevice()) }
-void syncReference() {
-    BigDecimal reported=readReferenceValue()
+BigDecimal readReferenceValue(Map ctx=null,List candidates=null) {
+    if (!referenceEnabled()) return null
+    if (ctx==null) ctx=targetContext()
+    if (candidates==null) candidates=compatibleTargets(ctx)
+    String attr=spec().attr
+    if (!attr) return null
+    List eligible=candidates.findAll { it.hasAttribute(attr) }
+    def preferred=eligible.find { it.id.toString()==ctx.referenceId }
+    if (preferred) {
+        BigDecimal result=referenceValueFor(preferred)
+        if (result!=null) return result
+    }
+    for (def ref in eligible) {
+        if (preferred && ref.id.toString()==preferred.id.toString()) continue
+        BigDecimal result=referenceValueFor(ref)
+        if (result!=null) return result
+    }
+    null
+}
+void syncReference(Map ctx=null,List candidates=null) {
+    BigDecimal reported=readReferenceValue(ctx,candidates)
     if (reported!=null && (state.value==null || reported!=(state.value as BigDecimal))) updateValue(reported,false,false)
 }
 // Remember values separately for each selected target set, and discard stale
 // pending output on configuration changes or asynchronous callbacks.
-void sharedTargetChanged() {
+void sharedTargetChanged(Map ctx=null,List candidates=null) {
     if (!usesDeviceSet()) return
-    String key=sharedKey()
+    if (ctx==null) ctx=targetContext()
+    if (candidates==null) candidates=compatibleTargets(ctx)
+    String key=ctx.key ?: ''
     if (state.sharedTargetKey!=key) {
         Map remembered=state.sharedValues ?: [:]
         String old=state.sharedTargetKey?.toString()
@@ -608,47 +647,60 @@ void sharedTargetChanged() {
         // Bound retained state; slot IDs and device membership form the key.
         while (remembered.size()>64) remembered.remove(remembered.keySet().iterator().next())
         state.sharedValues=remembered
-        unschedule('finishRotation'); unschedule('flushOutput')
+        clearRotationJobs()
         state.pending=null; state.pendingTargetKey=null; state.rotating=false; state.ignoreFeedbackUntil=0L; state.lastSent=0L
         state.sharedTargetKey=key; state.exact=null; state.value=null
         Map b=bounds()
         BigDecimal initial=remembered[key]!=null ? remembered[key] as BigDecimal : b.min
         if (remembered[key]==null && settings.mode in ['brightness','volume','hue','saturation','blinds']) initial=50G
         if (remembered[key]==null && settings.mode in ['heat','cool']) initial=(b.min+b.max)/2
-        BigDecimal reported=readReferenceValue()
+        BigDecimal reported=readReferenceValue(ctx,candidates)
         // Publish a single synchronized value, never a transient initial default.
-        if (targetsList()) updateValue(reported!=null ? reported : initial,false,false)
+        if (candidates) updateValue(reported!=null ? reported : initial,false,false)
         return
     }
-    if (state.exact==null && targetsList()) {
+    if (state.exact==null && candidates) {
         Map b=bounds()
         BigDecimal initial=(state.sharedValues ?: [:])[key]!=null ? (state.sharedValues ?: [:])[key] as BigDecimal : b.min
         if (!(state.sharedValues ?: [:]).containsKey(key) && settings.mode in ['brightness','volume','hue','saturation','blinds']) initial=50G
         if (!(state.sharedValues ?: [:]).containsKey(key) && settings.mode in ['heat','cool']) initial=(b.min+b.max)/2
-        BigDecimal reported=readReferenceValue()
+        BigDecimal reported=readReferenceValue(ctx,candidates)
         updateValue(reported!=null ? reported : initial,false,false)
-    } else if (!state.rotating && now()>=((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference()
+    } else if (!state.rotating && now()>=((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference(ctx,candidates)
 }
 void sharedReferenceEvent(String id,String attr) {
-    if (!usesDeviceSet()) return
-    if (state.sharedTargetKey!=sharedKey()) { sharedTargetChanged(); return }
-    if (targetsList().any { it.id.toString()==id } && (attr==spec().attr || (settings.mode=='brightness' && attr=='switch'))) referenceChanged(null)
+    // Reject feedback and unrelated attributes before crossing into the parent.
+    if (state.rotating || now()<((state.ignoreFeedbackUntil ?: 0) as Long)) return
+    if (!referenceEnabled() || !(attr==spec().attr || (settings.mode=='brightness' && attr=='switch'))) return
+    Map ctx=targetContext()
+    if (!(ctx.devices ?: []).any { it.id.toString()==id }) return
+    List candidates=compatibleTargets(ctx)
+    if (!candidates.any { it.id.toString()==id }) return
+    if (state.sharedTargetKey!=ctx.key || state.exact==null) sharedTargetChanged(ctx,candidates)
+    else syncReference(ctx,candidates)
 }
-void onSelected() { if (usesDeviceSet()) sharedTargetChanged(); if (!state.rotating && now() >= ((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference() }
+void onSelected() { if (usesDeviceSet()) sharedTargetChanged() }
 BigDecimal clamp(BigDecimal n,Map b) { n.max(b.min as BigDecimal).min(b.max as BigDecimal) }
 BigDecimal quantize(BigDecimal n,Map b) {
     if (n>=b.max) return b.max
     BigDecimal q=((n-b.min)/b.step).setScale(0,java.math.RoundingMode.HALF_UP)*b.step+b.min
     clamp(q,b)
 }
-void rotate(Integer delta,Integer duration,String action) {
-    if (!profileEnabled()) return
-    if (settings.mode=='universal' && !universalReady()) return
-    if (usesDeviceSet()) { if (state.sharedTargetKey!=sharedKey() || state.exact==null) sharedTargetChanged(); if (!availableForTarget()) return }
+boolean rotate(Integer delta,Integer duration,String action) {
+    if (!profileEnabled()) return false
+    if (settings.mode=='universal' && !universalReady()) return false
+    boolean directProfile=usesDeviceSet()
+    Map ctx=directProfile?targetContext():null
+    List candidates=directProfile?compatibleTargets(ctx):[]
+    boolean initialized=false
+    if (directProfile) {
+        if (!candidates || (settings.mode=='scene' && !sceneReady(ctx.devices as List))) return false
+        if (state.sharedTargetKey!=ctx.key || state.exact==null) { sharedTargetChanged(ctx,candidates);initialized=true }
+    }
     int signed=profileSetting('reverse') ? -delta : delta
-    if (settings.mode=='relative') { virtualDevice()?.publishValue(signed as BigDecimal,true); return }
-    Map b=bounds(); if (!b.valid) return
-    if (!state.rotating && now() >= ((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference()
+    if (settings.mode=='relative') { virtualDevice()?.publishValue(signed as BigDecimal,true); return true }
+    Map b=bounds(); if (!b.valid) return false
+    if (directProfile && !initialized && !state.rotating && now() >= ((state.ignoreFeedbackUntil ?: 0) as Long)) syncReference(ctx,candidates)
     state.rotating=true
     BigDecimal factor=1; BigDecimal speed=duration>0 ? Math.abs(signed)*1000.0/duration : 0
     if (profileSetting('acceleration') && duration>0) {
@@ -668,11 +720,16 @@ void rotate(Integer delta,Integer duration,String action) {
             next=b.min+offset
         }
     }
-    updateValue(next,true,false,wrapping && b.max>b.min)
-    runInMillis(Math.max(300,(profileSetting('idleMs') ?: 700) as Integer),'finishRotation',[overwrite:true])
+    updateValue(next,true,false,wrapping && b.max>b.min,ctx?.key?.toString(),b)
+    int idle=Math.max(300,(profileSetting('idleMs') ?: 700) as Integer)
+    state.rotationDeadline=now()+idle
+    if (state.rotationJob!=true) {
+        state.rotationJob=true;runInMillis(idle,'rotationStopped',[overwrite:true])
+    }
+    true
 }
-void updateValue(BigDecimal value,boolean output,boolean force,boolean circular=false) {
-    Map b=bounds(); if (!b.valid) return
+void updateValue(BigDecimal value,boolean output,boolean force,boolean circular=false,String targetKey=null,Map suppliedBounds=null) {
+    Map b=suppliedBounds ?: bounds(); if (!b.valid) return
     BigDecimal exact=circular ? value : clamp(value,b); BigDecimal q=quantize(exact,b)
     if (circular && (settings.mode=='hue' || (settings.mode=='universal' && settings.universalCommand=='setHue')) && q==b.max) q=b.min
     BigDecimal previous=state.value != null ? state.value as BigDecimal : null
@@ -680,7 +737,7 @@ void updateValue(BigDecimal value,boolean output,boolean force,boolean circular=
     if (force || previous==null || q!=previous || virtualDevice()?.currentValue('value')==null) virtualDevice()?.publishValue(q,force)
     if (output && direct() && (force || previous==null || q!=previous)) {
         state.pending=q
-        state.pendingTargetKey=usesDeviceSet() ? sharedKey() : null
+        state.pendingTargetKey=usesDeviceSet() ? (targetKey!=null?targetKey:sharedKey()) : null
         if (profileSetting('timing')!='final' && !(profileSetting('timing')==null && settings.mode in ['blinds','scene'])) queueOutput()
     }
 }
@@ -688,26 +745,42 @@ void queueOutput() {
     int interval=Math.max(100,(profileSetting('intervalMs') ?: 250) as Integer)
     long elapsed=now()-((state.lastSent ?: 0) as Long)
     if (elapsed>=interval) flushOutput()
-    else runInMillis(Math.max(1,(interval-elapsed) as Integer),'flushOutput',[overwrite:true])
+    else if (state.outputJob!=true) {
+        state.outputJob=true;runInMillis(Math.max(1,(interval-elapsed) as Integer),'flushQueuedOutput',[overwrite:true])
+    }
+}
+void flushQueuedOutput() { state.outputJob=false; if (state.pending!=null) queueOutput() }
+void rotationStopped() {
+    long remaining=((state.rotationDeadline ?: 0) as Long)-now()
+    if (remaining>0) { runInMillis(remaining as Integer,'rotationStopped',[overwrite:true]);return }
+    finishRotation()
+}
+void clearRotationJobs() {
+    if (state.rotationJob==true) unschedule('rotationStopped')
+    if (state.outputJob==true) unschedule('flushQueuedOutput')
+    state.rotationJob=false;state.outputJob=false;state.rotationDeadline=null
+    // Legacy callbacks from the prior driver are harmless once pending is cleared.
 }
 void finishRotation() {
-    state.rotating=false
-    unschedule('finishRotation'); unschedule('flushOutput')
+    if (!state.rotating && state.pending==null && state.rotationJob!=true && state.outputJob!=true) return
+    state.rotating=false;clearRotationJobs()
     if (state.pending!=null) flushOutput()
 }
 void flushOutput() {
+    if (state.outputJob==true) { unschedule('flushQueuedOutput');state.outputJob=false }
     if (state.pending==null) return
     BigDecimal v=state.pending as BigDecimal; String pendingKey=state.pendingTargetKey?.toString(); state.pending=null; state.pendingTargetKey=null
-    if (usesDeviceSet() && (pendingKey!=sharedKey() || !availableForTarget())) return
     if (!profileEnabled() || !direct()) return
+    Map ctx=targetContext()
+    if (pendingKey!=ctx.key) return
+    List outputTargets=compatibleTargets(ctx)
+    if (!outputTargets || (settings.mode=='scene' && !sceneReady(ctx.devices as List))) return
     state.lastSent=now(); state.ignoreFeedbackUntil=now()+1500L
     if (settings.mode=='scene') {
-        def scene=sceneDevice(v.intValue())
+        def scene=sceneDevice(v.intValue(),ctx.devices as List)
         if (scene && !scene.deviceNetworkId?.startsWith('htdc-')) { try { scene.on() } catch (Exception ex) { log.warn "HTDC scene ${v} failed" } }
         return
     }
-    List outputTargets=targetsList()
-    if (usesDeviceSet() && pendingKey!=sharedKey()) return
     outputTargets.each { t ->
         try {
             switch(settings.mode) {
@@ -733,15 +806,20 @@ void flushOutput() {
 }
 void externalValue(Number n) {
     if (!profileEnabled() || n==null) return
-    if (usesDeviceSet()) { if (state.sharedTargetKey!=sharedKey() || state.exact==null) sharedTargetChanged(); if (!availableForTarget()) return }
+    Map ctx=usesDeviceSet()?targetContext():null
+    if (ctx!=null) {
+        List candidates=compatibleTargets(ctx)
+        if (!candidates || (settings.mode=='scene' && !sceneReady(ctx.devices as List))) return
+        if (state.sharedTargetKey!=ctx.key || state.exact==null) sharedTargetChanged(ctx,candidates)
+    }
     if (settings.mode=='relative') { virtualDevice()?.publishValue(n as BigDecimal,true); return }
-    state.rotating=false; unschedule('finishRotation'); unschedule('flushOutput'); state.pending=null;state.pendingTargetKey=null
-    updateValue(n as BigDecimal,true,true); flushOutput()
+    state.rotating=false; clearRotationJobs();state.pending=null;state.pendingTargetKey=null
+    updateValue(n as BigDecimal,true,true,false,ctx?.key?.toString()); flushOutput()
 }
 void discardPendingRotation() {
     state.pending=null; state.pendingTargetKey=null; state.rotating=false
     state.ignoreFeedbackUntil=0L
-    unschedule('finishRotation'); unschedule('flushOutput')
+    clearRotationJobs()
 }
 void cancelMovement() {
     discardPendingRotation()
