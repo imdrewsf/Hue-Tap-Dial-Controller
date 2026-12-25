@@ -1,6 +1,6 @@
 /*
  * HTDC Rotary Input
- * Hue Tap Dial Controller v0.5.22 beta
+ * Hue Tap Dial Controller v0.5.21 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -57,16 +57,12 @@ void updated() { initialize() }
 void initialize() {
     sendEvent(name:'numberOfButtons',value:4)
     markIdle()
-    unschedule('markIdle');unschedule('finishRawRotation');unschedule('finishSelectionRefresh')
-    state.rotationTimerArmed=false;state.rotationDeadline=null
-    state.selectionRefreshDeadline=null;state.selectionRefreshWork=null
     unschedule('flushDueTaps')
     state.tapPending=[:]; state.buttonHeld=[:]; state.syntheticDouble=[:]
     restoreModeTimer()
 }
 void resetControllerState() {
     cancelModeTimeout()
-    unschedule('finishSelectionRefresh'); state.selectionRefreshDeadline=null;state.selectionRefreshWork=null;state.selectionRefreshWork=null
     unschedule('flushDueTaps')
     state.tapPending=[:];state.buttonHeld=[:];state.syntheticDouble=[:]
     updateTargets('','','None');updateProfileSets('','','Default buttons')
@@ -77,117 +73,54 @@ void configureModePolicy(String action, Integer seconds, Integer doubleMs) {
     sendEvent(name:'numberOfButtons',value:4)
 }
 void armModeTimeout(Integer seconds) {
-    long deadline=now()+seconds*1000L
-    state.modeDeadline=deadline
-    if (state.modeTimerArmed!=true || deadline < ((state.modeScheduledFor ?: Long.MAX_VALUE) as Long)) {
-        state.modeTimerArmed=true;state.modeScheduledFor=deadline
-        runIn(seconds,'modeTimeout',[overwrite:true])
-    }
+    state.modeDeadline=now()+seconds*1000L
+    runIn(seconds,'modeTimeout',[overwrite:true])
 }
-void cancelModeTimeout() {
-    if (state.modeDeadline!=null || state.modeTimerArmed==true) {
-        state.modeDeadline=null;state.modeTimerArmed=false;unschedule('modeTimeout')
-    }
-}
+void cancelModeTimeout() { state.modeDeadline=null; unschedule('modeTimeout') }
 void checkModeTimeout() {
     if (state.modeDeadline && (state.modeDeadline as Long)<=now()) modeTimeout()
 }
 void restoreModeTimer() {
-    if (!state.modeDeadline) { state.modeTimerArmed=false;return }
+    if (!state.modeDeadline) return
     long remaining=(state.modeDeadline as Long)-now()
     if (remaining<=0) modeTimeout()
-    else {
-        state.modeTimerArmed=true;state.modeScheduledFor=state.modeDeadline
-        runInMillis(Math.max(1L,remaining) as Integer,'modeTimeout',[overwrite:true])
-    }
+    else runInMillis(Math.max(1L,remaining) as Integer,'modeTimeout',[overwrite:true])
 }
 void modeTimeout() {
-    if (!state.modeDeadline) { state.modeTimerArmed=false;return }
+    if (!state.modeDeadline) return
     long remaining=(state.modeDeadline as Long)-now()
-    if (remaining>0) {
-        state.modeTimerArmed=true;state.modeScheduledFor=state.modeDeadline
-        runInMillis(remaining as Integer,'modeTimeout',[overwrite:true]); return
-    }
+    if (remaining>0) { runInMillis(remaining as Integer,'modeTimeout',[overwrite:true]); return }
     cancelModeTimeout()
     parent.modeTimeoutFromRaw(device.deviceNetworkId)
 }
 void reportRotation(Integer delta, Integer duration, String action) {
-    changedEvent('rotationDirection',delta > 0 ? 'clockwise' : 'counterclockwise')
+    sendEvent(name:'rotationDirection',value:delta > 0 ? 'clockwise' : 'counterclockwise')
     sendEvent(name:'rotationDuration',value:duration,unit:'ms',isStateChange:true)
     sendEvent(name:'rotationSteps',value:Math.abs(delta),isStateChange:true)
     sendEvent(name:'rotationSpeed',value:duration > 0 ? Math.round(Math.abs(delta)*1000.0/duration) : 0,unit:'steps/s')
     sendEvent(name:'rotationAction',value:action,isStateChange:true)
-    changedEvent('rotationState','rotating')
+    sendEvent(name:'rotationState',value:'rotating')
     sendEvent(name:'rotationDelta',value:delta,isStateChange:true)
-    state.rotationDeadline=now()+650L
-    if (state.rotationTimerArmed!=true) {
-        state.rotationTimerArmed=true;runInMillis(650,'finishRawRotation',[overwrite:true])
-    }
+    runInMillis(650,'markIdle',[overwrite:true])
 }
 void reportIgnoredRotation(Integer delta) { sendEvent(name:'ignoredRotationDelta',value:delta,isStateChange:true) }
-void finishRawRotation() {
-    long remaining=((state.rotationDeadline ?: 0) as Long)-now()
-    if (remaining>0) { runInMillis(remaining as Integer,'finishRawRotation',[overwrite:true]);return }
-    markIdle()
-}
-void markIdle() {
-    if (state.rotationTimerArmed==true) unschedule('finishRawRotation')
-    state.rotationTimerArmed=false;state.rotationDeadline=null
-    changedEvent('rotationState','idle')
-}
-void changedEvent(String name,value) {
-    if (device.currentValue(name)?.toString()!=value?.toString()) sendEvent(name:name,value:value)
-}
+void markIdle() { sendEvent(name:'rotationState',value:'idle') }
 void updateFunctions(String options,String id,String name,String unavailable='') {
-    updateFunctionOptions(options,unavailable);updateActiveFunction(id,name)
-}
-void updateFunctionOptions(String options,String unavailable) {
-    changedEvent('availableFunctions',options);changedEvent('unavailableFunctions',unavailable)
-}
-void updateActiveFunction(String id,String name) {
-    changedEvent('activeProfileId',id);changedEvent('activeFunction',name)
-    changedEvent('dialMode',id=='__locked__'?'locked':(id=='__incompatible__'?'incompatible':(id=='__waiting__'?'waiting':(id?'active':'unassigned'))))
-}
-// Coalesce slow companion updates. A closely following button or turn
-// extends the deadline without cancelling and recreating a scheduler job.
-void requestSelectionRefresh() {
-    state.selectionRefreshWork=null
-    if (!state.selectionRefreshDeadline) {
-        state.selectionRefreshDeadline=now()+1000L
-        runInMillis(1000,'finishSelectionRefresh',[overwrite:true])
-    } else touchSelectionRefresh()
-}
-void touchSelectionRefresh() {
-    if (state.selectionRefreshDeadline) state.selectionRefreshDeadline=now()+1000L
-}
-void finishSelectionRefresh() {
-    if (!state.selectionRefreshDeadline) return
-    long remaining=(state.selectionRefreshDeadline as Long)-now()
-    if (remaining>0) { runInMillis(remaining as Integer,'finishSelectionRefresh',[overwrite:true]);return }
-    Map next=parent.deferredSelectionRefreshFromRaw(device.deviceNetworkId,state.selectionRefreshWork as Map)
-    state.selectionRefreshWork=next
-    if (next!=null) {
-        state.selectionRefreshDeadline=now()+100L
-        runInMillis(100,'finishSelectionRefresh',[overwrite:true])
-    } else state.selectionRefreshDeadline=null
+    sendEvent(name:'availableFunctions',value:options); sendEvent(name:'unavailableFunctions',value:unavailable)
+    sendEvent(name:'activeProfileId',value:id); sendEvent(name:'activeFunction',value:name)
+    sendEvent(name:'dialMode',value:id=='__locked__'?'locked':(id=='__incompatible__'?'incompatible':(id=='__waiting__'?'waiting':(id?'active':'unassigned'))))
 }
 void reportFunctionSelection(String status) { sendEvent(name:'functionSelectionStatus',value:status,isStateChange:true) }
 void updateTargets(String options,String id,String name) {
-    changedEvent('availableTargets',options);updateTargetSelection(id,name)
-}
-void updateTargetSelection(String id,String name) {
-    changedEvent('activeTargetId',id);changedEvent('activeTarget',name)
+    sendEvent(name:'availableTargets',value:options); sendEvent(name:'activeTargetId',value:id); sendEvent(name:'activeTarget',value:name)
 }
 void updateProfileSets(String options,String id,String name) {
-    changedEvent('availableProfileSets',options);updateLayoutSelection(id,name)
-}
-void updateLayoutSelection(String id,String name) {
-    changedEvent('activeProfileSetId',id);changedEvent('activeProfileSet',name)
+    sendEvent(name:'availableProfileSets',value:options); sendEvent(name:'activeProfileSetId',value:id); sendEvent(name:'activeProfileSet',value:name)
 }
 void selectProfileSet(String id) { parent.selectProfileSetFromRaw(device.deviceNetworkId,id) }
 void selectTarget(String id) { parent.selectTargetFromRaw(device.deviceNetworkId,id) }
 void selectTargetAndLayout(String target,String layout) { parent.selectTargetAndLayoutFromRaw(device.deviceNetworkId,target,layout) }
-void updateControlledSet(String name,String id) { changedEvent('controlledDeviceSet',name); changedEvent('controlledDeviceSetId',id) }
+void updateControlledSet(String name,String id) { sendEvent(name:'controlledDeviceSet',value:name); sendEvent(name:'controlledDeviceSetId',value:id) }
 void selectTemporaryLayout(String id,Number seconds) { parent.selectTemporaryLayoutFromRaw(device.deviceNetworkId,id,seconds?.intValue() ?: 15) }
 void selectTemporaryDeviceAndLayout(String target,String layout,Number seconds) { parent.selectTemporaryPairFromRaw(device.deviceNetworkId,target,layout,seconds?.intValue() ?: 15) }
 void selectFunction(String id) { parent.selectFromRaw(device.deviceNetworkId,id) }
@@ -195,7 +128,6 @@ Integer tapWindow() { Math.max(200,Math.min(2000,(state.doubleMs ?: 750) as Inte
 boolean validButton(Integer n) { n!=null && n>=1 && n<=4 }
 void emitGesture(Integer n,String gesture, String source='physical') {
     if (!validButton(n)) return
-    touchSelectionRefresh()
     // Select the function first; automation subscribers can then inspect its name.
     try { parent.buttonGestureFromRaw(device.deviceNetworkId,n,gesture) }
     catch (Exception ex) { log.warn "HTDC gesture selection failed: ${ex.message}" }
@@ -205,13 +137,14 @@ void emitGesture(Integer n,String gesture, String source='physical') {
     if (attr) sendEvent(name:attr,value:n,isStateChange:true,type:source)
 }
 void scheduleTaps() {
+    unschedule('flushDueTaps')
     Map p=state.tapPending ?: [:]
-    if (!p) { unschedule('flushDueTaps');return }
+    if (!p) return
     long next=p.values().collect { (it as Long)+tapWindow() }.min() as Long
     runInMillis(Math.max(1L,next-now()) as Integer,'flushDueTaps',[overwrite:true])
 }
 void flushDueTaps() { flushTaps(false) }
-void commitPendingTaps() { if (state.tapPending) flushTaps(true) }
+void commitPendingTaps() { flushTaps(true) }
 void flushTaps(boolean all) {
     Map p=state.tapPending ?: [:]
     long t=now()
@@ -240,7 +173,6 @@ void recordShort(Integer n) {
 }
 void reportButton(Integer n,String event) {
     if (!validButton(n) || !event) return
-    touchSelectionRefresh()
     String k=n.toString()
     sendEvent(name:'rawButtonEvent',value:"${n}:${event}",isStateChange:true)
     Map h=state.buttonHeld ?: [:]
