@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Function
- * Hue Tap Dial Controller v0.5.23 beta
+ * Hue Tap Dial Controller v0.5.24 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -303,7 +303,7 @@ boolean isDefaultProfile() { settings.defaultProfile == true }
 Integer selectionButton() { (settings.buttonNumber ?: '0') as Integer }
 String selectionGesture() { settings.buttonGesture?.toString() ?: 'initial' }
 String dni() { "htdc-profile-${app.id}" }
-def virtualDevice() { getChildDevice(dni()) }
+def virtualDevice() { parent.profileDeviceFor(getDialId(),dni()) }
 // The old combined setting had exactly the same behavior as direct.
 // Keep the alias at runtime until a previously installed profile is opened or saved.
 boolean direct() {
@@ -385,7 +385,7 @@ def mainPage() {
     Map s=spec()
     String kind=profileKind()
     boolean orphanDraft=!state.createdMode && !state.profileKind && !state.copyReview
-    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.5.23 beta",install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:"${profileKindLabel()} · 0.5.24 beta",install:true,uninstall:true) {
         section('Function profile') {
             if (state.copyReview) {
                 paragraph 'Duplicated profile: check its devices and settings, then turn off Pause and select Done. Configure its button assignments separately in the controller.'
@@ -526,7 +526,11 @@ def updated() {
     else finishRotation()
     initialize()
 }
-def uninstalled() { unschedule(); unsubscribe(); state.configured=false; parent.profileChanged(getDialId()) }
+def uninstalled() {
+    unschedule(); unsubscribe(); state.configured=false
+    parent.removeProfileDeviceFor(getDialId(),dni())
+    parent.profileChanged(getDialId())
+}
 void initialize() {
     if (cancelledDraft()) return
     migrateDelivery()
@@ -553,9 +557,8 @@ void initialize() {
         if (state.universalKey!=key) { state.exact=null; state.value=null; state.sharedValues=[:]; state.sharedTargetKey=null; state.universalKey=key }
     }
     def v
-    try { v=virtualDevice() ?: addChildDevice('imdrewsf',"HTDC ${s.driver}",dni(),[label:profileName(),isComponent:false]) }
+    try { v=parent.ensureProfileDeviceFor(getDialId(),dni(),"HTDC ${s.driver}",profileName()) }
     catch (Exception ex) { state.error="Could not create HTDC ${s.driver}. Install the matching driver in namespace imdrewsf. ${ex.message}"; state.configured=false; log.warn state.error; parent.profileChanged(getDialId()); return }
-    v.setLabel(profileName())
     state.createdMode=settings.mode
     state.configured=true
     if (settings.paused != true) { state.copyReview=false; state.copyFailed=[]; state.copyExpectedTargets=[] }

@@ -1,6 +1,6 @@
 /*
  * HTDC Color
- * Hue Tap Dial Controller v0.5.23 beta
+ * Hue Tap Dial Controller v0.5.24 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -35,19 +35,19 @@ metadata {
         command 'selectFunction'
     }
 }
-void selectFunction() { parent.selectThis() }
-void setValue(Number n) { parent.externalValue(n) }
+void selectFunction() { parent.profileChildCommand(device.deviceNetworkId,'selectThis') }
+void setValue(Number n) { parent.profileChildCommand(device.deviceNetworkId,'externalValue',n) }
 void publishValue(BigDecimal n,Boolean force=false) {
     sendEvent(name:'value',value:n,isStateChange:force)
-    String axis=parent.modeName()=='saturation'?'saturation':'hue'
+    String axis=parent.profileChildCommand(device.deviceNetworkId,'modeName')=='saturation'?'saturation':'hue'
     sendEvent(name:axis,value:n,unit:'%',isStateChange:force)
     if (device.currentValue('saturation')==null) sendEvent(name:'saturation',value:100)
     if (device.currentValue('hue')==null) sendEvent(name:'hue',value:0)
 }
 // Only the configured axis is an output; other axis is local metadata.
-void setHue(Number n) { if (parent.modeName()=='hue') setValue(n); else sendEvent(name:'hue',value:n) }
-void setSaturation(Number n) { if (parent.modeName()=='saturation') setValue(n); else sendEvent(name:'saturation',value:n) }
+void setHue(Number n) { if (parent.profileChildCommand(device.deviceNetworkId,'modeName')=='hue') setValue(n); else sendEvent(name:'hue',value:n) }
+void setSaturation(Number n) { if (parent.profileChildCommand(device.deviceNetworkId,'modeName')=='saturation') setValue(n); else sendEvent(name:'saturation',value:n) }
 void setColor(Map c) {
-    if (parent.modeName()=='hue') { if(c.saturation!=null) setSaturation(c.saturation); if(c.hue!=null) setHue(c.hue) }
+    if (parent.profileChildCommand(device.deviceNetworkId,'modeName')=='hue') { if(c.saturation!=null) setSaturation(c.saturation); if(c.hue!=null) setHue(c.hue) }
     else { if(c.hue!=null) setHue(c.hue); if(c.saturation!=null) setSaturation(c.saturation) }
 }

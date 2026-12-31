@@ -1,6 +1,6 @@
 /*
  * HTDC Heating
- * Hue Tap Dial Controller v0.5.23 beta
+ * Hue Tap Dial Controller v0.5.24 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -36,8 +36,8 @@ metadata {
         command 'selectFunction'
     }
 }
-void selectFunction() { parent.selectThis() }
-void setValue(Number n) { parent.externalValue(n) }
+void selectFunction() { parent.profileChildCommand(device.deviceNetworkId,'selectThis') }
+void setValue(Number n) { parent.profileChildCommand(device.deviceNetworkId,'externalValue',n) }
 void publishValue(BigDecimal n,Boolean force=false) {
     sendEvent(name:'value',value:n,isStateChange:force)
     sendEvent(name:'heatingSetpoint',value:n,unit:location.temperatureScale,isStateChange:force)

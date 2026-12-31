@@ -2,10 +2,10 @@
   "packageName": "Hue Tap Dial Controller",
   "minimumHEVersion": "2.3.9",
   "author": "Andrew Peck",
-  "version": "0.5.23",
-  "dateReleased": "2026-12-24",
+  "version": "0.5.24",
+  "dateReleased": "2026-12-30",
   "documentationLink": "https://github.com/imdrewsf/Hue-Tap-Dial-Controller",
-  "releaseNotes": "Correct controller compilation error caused by duplicate local variable declaration. Preserve build 22 performance improvements and synchronization reference behavior. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License. SPDX-License-Identifier: MIT.",
+  "releaseNotes": "Add optional layout button controllers, layout activation status, configurable primary button reporting, and a per-dial device tree. Preserve synchronization reference behavior. Development build: clean installation required; documentation remains at build 23. Copyright (c) 2026 Andrew Peck. Licensed under the MIT License. SPDX-License-Identifier: MIT.",
   "apps": [
     {
       "id": "5198841b-8587-553e-99ba-19e8f4ddeb9b",
@@ -110,6 +110,14 @@
       "name": "HTDC Volume",
       "namespace": "imdrewsf",
       "location": "https://raw.githubusercontent.com/imdrewsf/Hue-Tap-Dial-Controller/main/drivers/htdc-volume.groovy",
+      "required": true,
+      "oauth": false
+    },
+    {
+      "id": "8c96224c-bfbf-5918-9315-b1428767c20c",
+      "name": "HTDC Layout Buttons",
+      "namespace": "imdrewsf",
+      "location": "https://raw.githubusercontent.com/imdrewsf/Hue-Tap-Dial-Controller/main/drivers/htdc-layout-buttons.groovy",
       "required": true,
       "oauth": false
     }

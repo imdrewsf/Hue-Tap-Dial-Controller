@@ -1,6 +1,6 @@
 /*
  * HTDC Rotary Input
- * Hue Tap Dial Controller v0.5.23 beta
+ * Hue Tap Dial Controller v0.5.24 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -182,7 +182,64 @@ void updateProfileSets(String options,String id,String name) {
     changedEvent('availableProfileSets',options);updateLayoutSelection(id,name)
 }
 void updateLayoutSelection(String id,String name) {
+    String old=device.currentValue('activeProfileSetId')?.toString()
     changedEvent('activeProfileSetId',id);changedEvent('activeProfileSet',name)
+    if (old!=id) {
+        layoutChild(old)?.setLayoutActive(false)
+        layoutChild(id)?.setLayoutActive(true)
+    }
+}
+def profileChild(String dni) { dni?.startsWith('htdc-profile-') ? getChildDevice(dni) : null }
+def ensureProfileChild(String dni,String driver,String label) {
+    if (!dni?.startsWith('htdc-profile-')) throw new IllegalArgumentException('Invalid profile device ID')
+    def child=profileChild(dni) ?: addChildDevice('imdrewsf',driver,dni,[label:label,isComponent:true])
+    if (child.label!=label) child.setLabel(label)
+    child
+}
+void removeProfileChild(String dni) { if (profileChild(dni)) deleteChildDevice(dni) }
+def profileChildCommand(String dni,String operation,value=null) {
+    if (!profileChild(dni)) return null
+    parent.companionCommandFromRaw(device.deviceNetworkId,dni,operation,value)
+}
+String layoutChildPrefix() { "${device.deviceNetworkId}-layout-".toString() }
+String layoutChildDni(String slot) { layoutChildPrefix()+slot }
+def layoutChild(String slot) {
+    slot && (state.layoutChildSlots ?: []).contains(slot) ? getChildDevice(layoutChildDni(slot)) : null
+}
+void syncLayoutChildren(Map desired,String active,String policy) {
+    state.primaryButtonReporting=policy in ['always','fallback','never']?policy:'always'
+    List wanted=desired.keySet().collect { it.toString() }
+    state.layoutChildSlots=wanted
+    // Remove only layout children. Profile children have an independent lifecycle.
+    (getChildDevices() ?: []).findAll { it.deviceNetworkId?.startsWith(layoutChildPrefix()) }.each { child ->
+        String slot=child.deviceNetworkId.substring(layoutChildPrefix().length())
+        if (!wanted.contains(slot)) {
+            try { child.setLayoutActive(false);deleteChildDevice(child.deviceNetworkId) }
+            catch (Exception ex) { log.warn "HTDC could not remove layout button controller: ${ex.message}" }
+        }
+    }
+    desired.each { slot,name ->
+        String id=slot.toString()
+        String label="${device.label ?: device.name} · ${name}".toString()
+        try {
+            def child=getChildDevice(layoutChildDni(id)) ?: addChildDevice('imdrewsf','HTDC Layout Buttons',layoutChildDni(id),[label:label,isComponent:true])
+            if (child.label!=label) child.setLabel(label)
+            child.setLayoutActive(id==active)
+        } catch (Exception ex) { log.warn "HTDC could not configure layout button controller: ${ex.message}" }
+    }
+}
+String layoutSlotForChild(String dni) {
+    if (!dni?.startsWith(layoutChildPrefix())) return null
+    String slot=dni.substring(layoutChildPrefix().length())
+    layoutChild(slot) ? slot : null
+}
+void loadLayoutFromChild(String dni) {
+    String slot=layoutSlotForChild(dni)
+    if (slot) selectProfileSet(slot)
+}
+void buttonFromLayoutChild(String dni,Integer n,String gesture) {
+    String slot=layoutSlotForChild(dni)
+    if (slot && slot==(device.currentValue('activeProfileSetId')?.toString() ?: '__global__')) emitGesture(n,gesture,'digital')
 }
 void selectProfileSet(String id) { parent.selectProfileSetFromRaw(device.deviceNetworkId,id) }
 void selectTarget(String id) { parent.selectTargetFromRaw(device.deviceNetworkId,id) }
@@ -196,13 +253,22 @@ boolean validButton(Integer n) { n!=null && n>=1 && n<=4 }
 void emitGesture(Integer n,String gesture, String source='physical') {
     if (!validButton(n)) return
     touchSelectionRefresh()
-    // Select the function first; automation subscribers can then inspect its name.
+    // Capture the active layout before its action runs. Inheritance only
+    // changes action resolution, not the device that owns the event.
+    String slot=device.currentValue('activeProfileSetId')?.toString() ?: '__global__'
+    def layout=layoutChild(slot)
+    String policy=state.primaryButtonReporting ?: 'always'
     try { parent.buttonGestureFromRaw(device.deviceNetworkId,n,gesture) }
     catch (Exception ex) { log.warn "HTDC gesture selection failed: ${ex.message}" }
+    if (layout) {
+        try { layout.reportGesture(n,gesture,source) }
+        catch (Exception ex) { log.warn "HTDC layout button event failed: ${ex.message}" }
+    }
+    // Keep diagnostic attributes regardless of routing policy.
     sendEvent(name:'lastButton',value:n,isStateChange:true)
     sendEvent(name:'buttonGesture',value:gesture,isStateChange:true)
     String attr=[push:'pushed',held:'held',released:'released',double:'doubleTapped'][gesture]
-    if (attr) sendEvent(name:attr,value:n,isStateChange:true,type:source)
+    if (attr && (policy=='always' || (policy=='fallback' && !layout))) sendEvent(name:attr,value:n,isStateChange:true,type:source)
 }
 void scheduleTaps() {
     Map p=state.tapPending ?: [:]

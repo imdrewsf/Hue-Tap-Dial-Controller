@@ -1,6 +1,6 @@
 /*
  * Hue Tap Dial Controller
- * Hue Tap Dial Controller v0.5.23 beta
+ * Hue Tap Dial Controller v0.5.24 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -55,7 +55,7 @@ preferences {
 
 def mainPage() {
     migrateDeviceSelections()
-    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.23 beta',install:true,uninstall:true) {
+    dynamicPage(name:'mainPage',title:'Hue Tap Dial Controller · 0.5.24 beta',install:true,uninstall:true) {
         if (!state.ready || !state.key || state.authorizedHost != settings.bridgeHost?.trim()) {
             section('Connect your Hue Bridge') { bridgeInputs() }
         } else {
@@ -586,6 +586,10 @@ def profileSetPage(params=null) {
                 href(name:"edit_${interaction}",page:'mappingPage',params:[rid:rid,slot:slot,gesture:interaction],title:"Edit ${gestureTitle(interaction)}",description:'Choose the action for each of the four buttons')
             }
         }
+        section('Button controller for automations') {
+            input "layoutButtonDevice_${k}",'bool',title:'Create virtual button controller for this layout',defaultValue:false,required:false,submitOnChange:true
+            paragraph 'While this layout is active, its virtual button controller reports every recognized button interaction, including inherited and unassigned actions. Its layoutStatus changes when loaded or unloaded. Turn this option off to remove the device (rules using it may need revision).'
+        }
         section('Device set on layout load') {
             Map choices=['__keep__':'Keep current device set']+targetOptions(rid)
             String saved=settings["layoutTarget_${k}".toString()]?.toString()
@@ -807,6 +811,10 @@ def dialBehaviorPage(params=null) {
             if (profileSetSlots(rid)) input "defaultProfileSet_${rid}",'enum',title:'Starting button layout',options:profileSetOptions(rid),defaultValue:'__global__',required:false,submitOnChange:true
             paragraph 'Default function, retention and inactivity are configured in each button layout, including Default buttons.'
         }
+        section('Primary button event reporting') {
+            input "primaryButtonReporting_${rid}",'enum',title:'Report standard button events on the Rotary Input device',options:['always':'Always (including layouts with a virtual button controller)','fallback':'Only when the active layout has no virtual button controller','never':'Never'],defaultValue:'always',required:false,submitOnChange:true
+            paragraph 'Layout button controllers report independently. Raw diagnostic attributes and internal HTDC actions are unaffected.'
+        }
         section('Button timing') {
             input "doubleMs_${rid}",'number',title:'Double-tap recognition window (ms)',range:'200..2000',defaultValue:750,required:false,submitOnChange:true
             paragraph 'A single push waits for the double-tap window unless the dial is turned or another button is pressed. Try 300 to 400 ms for a faster response if you can still double tap comfortably. Immediate press is faster but also runs on holds and double taps.'
@@ -1007,7 +1015,7 @@ void initialize() {
     if (!validHost() || !cfg.key || !cfg.enabled) { unsubscribe('dynamicTargetEvent'); (state.dials ?: [:]).keySet().each { rawDevice(it.toString())?.cancelModeTimeout() }; state.dialPolicies=[:]; bridgeDevice()?.stopListener(); return }
     def b = bridgeDevice() ?: addChildDevice('imdrewsf', 'HTDC Bridge Listener', prefix()+'bridge', [label: "${app.label ?: 'Hue Tap Dial'} listener", isComponent: false])
     (state.dials ?: [:]).each { rid, entry ->
-        if (!rawDevice(rid)) addChildDevice('imdrewsf', 'HTDC Rotary Input', prefix()+rid, [label: "${entry.name} · Rotary input", isComponent: false])
+        ensureRawDevice(rid.toString())
         configureTargetSelection(rid.toString())
         configureProfileSetSelection(rid.toString())
         configureDial(rid.toString())
@@ -1016,7 +1024,46 @@ void initialize() {
     b.startListener()
 }
 Map dialOptions() { (state.dials ?: [:]).collectEntries { rid, d -> [(rid): "${d.name} (${rid.take(8)})".toString()] } }
-def rawDevice(String rid) { getChildDevice(prefix()+rid) }
+def rawDevice(String rid) { rid ? getChildDevice(prefix()+rid) : null }
+def ensureRawDevice(String rid) {
+    if (!(state.dials ?: [:]).containsKey(rid)) return null
+    rawDevice(rid) ?: addChildDevice('imdrewsf','HTDC Rotary Input',prefix()+rid,[label:"${dialName(rid)} · Rotary input",isComponent:false])
+}
+// All profile endpoints are true device children of the dial, not app children.
+def profileDeviceFor(String rid,String dni) { rawDevice(rid)?.profileChild(dni) }
+def ensureProfileDeviceFor(String rid,String dni,String driver,String label) {
+    def raw=ensureRawDevice(rid)
+    if (!raw) throw new IllegalStateException('Tap Dial unavailable')
+    raw.ensureProfileChild(dni,driver,label)
+}
+void removeProfileDeviceFor(String rid,String dni) { rawDevice(rid)?.removeProfileChild(dni) }
+def companionCommandFromRaw(String rawDni,String childDni,String operation,value=null) {
+    String rid=dialIdFromDni(rawDni)
+    if (!rid || !(state.dials ?: [:]).containsKey(rid) || !childDni?.startsWith('htdc-profile-')) return null
+    String id=childDni.substring('htdc-profile-'.length())
+    def pr=(childApps ?: []).find { it.id.toString()==id && it.getDialId()==rid }
+    if (!pr) return null
+    // Read metadata even for a paused profile so its displayed values remain correct.
+    if (operation=='modeName') return pr.modeName()
+    if (operation=='fanValue') return pr.fanValue(value as Number)
+    // Preserve the profile app's own command/availability rules. In particular,
+    // Stop Position Change must remain usable even if the profile is paused.
+    if (state.maintenanceBusy==true && operation!='cancelMovement') return null
+    switch(operation) {
+        case 'selectThis': pr.selectThis();break
+        case 'externalValue': pr.externalValue(value as Number);break
+        case 'externalSpeed': pr.externalSpeed(value?.toString());break
+        case 'nextSpeed': pr.nextSpeed();break
+        case 'cancelMovement': pr.cancelMovement();break
+    }
+    null
+}
+void configureButtonDevices(String rid) {
+    def raw=rawDevice(rid); if (!raw) return
+    Map desired=profileSetOptions(rid).findAll { slot,name -> settings["layoutButtonDevice_${rid}_${slot}".toString()]==true }
+    String policy=settings["primaryButtonReporting_${rid}".toString()]?.toString() ?: 'always'
+    raw.syncLayoutChildren(desired,selectedProfileSet(rid),policy)
+}
 List profilesFor(String rid) { (childApps ?: []).findAll { it.getDialId() == rid && it.profileEnabled() }.sort { it.id as Long } }
 // The ID is local metadata. Avoid calling every child app for a known ID.
 def profileById(String rid,String id) {
@@ -1233,6 +1280,7 @@ void removeConfiguredSet(String rid,String kind,String slot) {
     all[key]=[slots:slots.findAll { it!=slot },next:Math.max(1,(record.next ?: 17) as Integer)]
     state.configuredSets=all
     if (kind=='profile') {
+        app.removeSetting("layoutButtonDevice_${rid}_${slot}".toString())
         state.newIsolatedProfileSets=(state.newIsolatedProfileSets ?: []).findAll { it!="${rid}:${slot}".toString() }
         state.buttonLayoutPresets=(state.buttonLayoutPresets ?: []).findAll { it!="${rid}:${slot}".toString() }
     }
@@ -1666,6 +1714,7 @@ void configureProfileSetSelection(String rid) {
     if (!validLayout(rid,current) || changed) selectLayout(rid,configured,true)
     else if (layoutDeviceLocked(rid,current) && layoutTarget(rid,current)!=selectedTarget(rid)) selectLayout(rid,current,true)
     publishProfileSet(rid,selectedProfileSet(rid))
+    configureButtonDevices(rid)
 }
 String resolveProfileSet(String rid,String identifier) {
     if (identifier?.equalsIgnoreCase('Default buttons') || identifier?.equalsIgnoreCase('Global assignments') || identifier?.equalsIgnoreCase('Standard button assignments') || identifier?.equalsIgnoreCase('Main layout') || identifier?.equalsIgnoreCase('Main button layout')) return '__global__'
@@ -2129,6 +2178,7 @@ void duplicateObject(String rid,String kind) {
                 } else {
                     copyLayoutSettings(rid,source,rid,slot,[:],[:])
                     app.updateSetting("profileSetName_${rid}_${slot}".toString(),[type:'text',value:name])
+                    configureButtonDevices(rid)
                 }
                 result=[slot:slot,message:"Created ${name}".toString()]
             } catch(Exception ex) { removeConfiguredSet(rid,kind,slot);throw ex }
@@ -2178,7 +2228,7 @@ boolean removeFunctionProfile(String rid,String id) {
     def pr=allProfilesFor(rid).find { it.id.toString()==id }
     if (!pr) return false
     try {
-        pr.discardPendingRotation();deleteChildApp(pr.id as Long)
+        pr.discardPendingRotation();removeProfileDeviceFor(rid,pr.dni());deleteChildApp(pr.id as Long)
         state.profileNotice='Profile deleted.'
         refreshActive(rid)
         return true
@@ -2265,7 +2315,7 @@ void copyPref(String src,String dst,String type,Closure transform=null) {
 void copyLayoutSettings(String rid,String from,String destRid,String to,Map targets,Map layouts,Map profiles=[:]) {
     boolean across=rid!=destRid
     String a="${rid}_${from}", b="${destRid}_${to}"
-    ['retainDevice','retainLayout','layoutLockDevice'].each { key -> copyPref("${key}_${a}","${key}_${b}",'bool') }
+    ['retainDevice','retainLayout','layoutLockDevice','layoutButtonDevice'].each { key -> copyPref("${key}_${a}","${key}_${b}",'bool') }
     copyPref("layoutTarget_${a}","layoutTarget_${b}",'enum',{ v -> v=='__keep__'?v:(remapId(v.toString(),targets,across) ?: '__keep__') })
     copyPref("layoutLoadFunction_${a}","layoutLoadFunction_${b}",'enum',{ v -> remapId(v.toString(),profiles,across) ?: '__none__' })
     String copiedIdle=remapAction(layoutIdleAction(rid,from),targets,layouts,profiles,across)
@@ -2360,6 +2410,7 @@ void copyDialConfiguration(String rid) {
         }
         layouts.each { from,to -> copyLayoutSettings(rid,from.toString(),dest,to.toString(),targets,layouts,profiles) }
         copyPref("doubleMs_${rid}","doubleMs_${dest}",'number')
+        copyPref("primaryButtonReporting_${rid}","primaryButtonReporting_${dest}",'enum')
         copyPref("defaultProfileSet_${rid}","defaultProfileSet_${dest}",'enum',{ v -> layouts[v.toString()] ?: '__global__' })
         copies.each { entry -> if (!entry.child.finalizeDialCopy(entry.enabled as Boolean)) failed << entry.child.profileName() }
         configureTargetSelection(dest);configureProfileSetSelection(dest);configureDial(dest);configureTargetSubscriptions()
@@ -2391,7 +2442,7 @@ def maintenancePage(params=null) {
     }
 }
 void clearDialPreferences(String rid) {
-    List prefixes=['targetCount','targetName','targetPicker','targetReference','targetMembers','setDevices','targetProfileSet','targetButton','targetGesture','profileSetCount','profileSetName','profileSetButton','profileSetGesture','profileSetMapCount','profileSetMapButton','profileSetMapGesture','profileSetMapProfile','profileSetCell','standardCell','layoutAction','actionType','actionDestination','idleActionType','idleDestination','layoutCompatible','layoutTarget','layoutLockDevice','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible','pairTarget','pairLayout','temporarySeconds','defaultTarget','defaultProfileSet','doubleMs','uiPreviewSet','setupStyle','duplicateSource','dialCopyDestination','duplicateChoice','duplicateName','removeProfileChoice']
+    List prefixes=['targetCount','targetName','targetPicker','targetReference','targetMembers','setDevices','targetProfileSet','targetButton','targetGesture','profileSetCount','profileSetName','profileSetButton','profileSetGesture','profileSetMapCount','profileSetMapButton','profileSetMapGesture','profileSetMapProfile','profileSetCell','standardCell','layoutAction','actionType','actionDestination','idleActionType','idleDestination','layoutCompatible','layoutTarget','layoutLockDevice','layoutLoadFunction','retainDevice','retainLayout','layoutIdleAction','layoutIdleSeconds','idleTarget','idleLayout','idleCompatible','pairTarget','pairLayout','temporarySeconds','defaultTarget','defaultProfileSet','doubleMs','layoutButtonDevice','primaryButtonReporting','uiPreviewSet','setupStyle','duplicateSource','dialCopyDestination','duplicateChoice','duplicateName','removeProfileChoice']
     settings.keySet().collect { it.toString() }.findAll { key -> prefixes.any { pp -> key==pp+'_'+rid || key.startsWith(pp+'_'+rid+'_') } || ['fixed','dynamic','virtual','target','profile'].any { kind -> key.startsWith(draftKey(rid,kind,'')) } }.each { app.removeSetting(it) }
     Map records=state.configuredSets ?: [:]
     ['target','profile'].each { kind ->
@@ -2420,7 +2471,8 @@ boolean removeDialConfiguration(String rid,boolean removeRaw) {
     def raw=rawDevice(rid)
     try {
         raw?.cancelModeTimeout()
-        allProfilesFor(rid).each { pr -> pr.discardPendingRotation();deleteChildApp(pr.id) }
+        allProfilesFor(rid).each { pr -> pr.discardPendingRotation();removeProfileDeviceFor(rid,pr.dni());deleteChildApp(pr.id) }
+        raw?.syncLayoutChildren([:],'','always')
         if (removeRaw && raw) deleteChildDevice(prefix()+rid)
         clearDialPreferences(rid)
         if (removeRaw) {

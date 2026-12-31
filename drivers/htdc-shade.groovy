@@ -1,6 +1,6 @@
 /*
  * HTDC Shade
- * Hue Tap Dial Controller v0.5.23 beta
+ * Hue Tap Dial Controller v0.5.24 beta
  * https://github.com/imdrewsf/Hue-Tap-Dial-Controller
  * SPDX-License-Identifier: MIT
  *
@@ -36,8 +36,8 @@ metadata {
         command 'selectFunction'
     }
 }
-void selectFunction() { parent.selectThis() }
-void setValue(Number n) { parent.externalValue(n) }
+void selectFunction() { parent.profileChildCommand(device.deviceNetworkId,'selectThis') }
+void setValue(Number n) { parent.profileChildCommand(device.deviceNetworkId,'externalValue',n) }
 void publishValue(BigDecimal n,Boolean force=false) {
     sendEvent(name:'value',value:n,isStateChange:force)
     sendEvent(name:'position',value:n.intValue(),unit:'%',isStateChange:force); sendEvent(name:'windowShade',value:n==0?'closed':n==100?'open':'partially open')
@@ -45,5 +45,5 @@ void publishValue(BigDecimal n,Boolean force=false) {
 void setPosition(Number n) { setValue(n) }
 void open() { setValue(100) }
 void close() { setValue(0) }
-void stopPositionChange() { parent.cancelMovement() }
+void stopPositionChange() { parent.profileChildCommand(device.deviceNetworkId,'cancelMovement') }
 void startPositionChange(String direction) { if (direction=='open') open(); else if (direction=='close') close() }
